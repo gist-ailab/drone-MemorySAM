@@ -948,6 +948,7 @@ class ReliaDINO(nn.Module):
         self._last_fused_postfusion = None   # T3: fusion 직후 fused (fused-level 모듈 이전)
         self._last_fused_prehead = None      # T5: _decode 직전 fused (CEFR·trunk_exp 등 fused-level
                                              #     모듈 이후. router/classtoken/m2f는 이 뒤 logit-level이라 미포함)
+        self._ret_fused_prehead = False      # [QAF-ST] 학습 시 교사 특징 정합용
 
         # ── [P47-2] Uni-modal Balance (구 D-2) ───────────────────────────────
         # 모달별 **독립** 경량 head + uni-modal CE (학습 전용, 추론 경로 불변).
@@ -1922,6 +1923,8 @@ class ReliaDINO(nn.Module):
             if self.training and cefr_reg is not None:
                 aux['cefr_reg'] = cefr_reg          # trainer adds to total loss
         fused = self._apply_trunk_exp(fused, feats)
+        if self.training and self._ret_fused_prehead:
+            aux['fused_prehead'] = fused
         if self.p391_vicreg and self.training:
             aux['vicreg'] = self._vicreg_loss(feats)    # [P39.1-R2] pre-scaled
         if not self.training:

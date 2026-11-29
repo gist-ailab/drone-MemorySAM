@@ -296,6 +296,46 @@ def _qaf_kd_kl(teacher_logits, student_logits, T):
     return kl.mean() * (T * T)
 
 
+def _qaf_kd_kl_masked(teacher_logits, student_logits, T, mask):
+    """교사‖학생 화소 KL을 선택된 화소에서만 평균한다."""
+    tl = teacher_logits.detach().float()
+    sl = student_logits.float()
+    if tl.shape[-2:] != sl.shape[-2:]:
+        tl = F.interpolate(tl, size=sl.shape[-2:], mode='bilinear', align_corners=False)
+    logp_s = F.log_softmax(sl / T, dim=1)
+    logp_t = F.log_softmax(tl / T, dim=1)
+    kl = (logp_t.exp() * (logp_t - logp_s)).sum(dim=1)
+    selected = mask.bool()
+    return (kl * selected).sum() / selected.sum().clamp(min=1) * (T * T)
+
+
+def _qaf_feat_align(student_feat, teacher_feat, mask):
+    """선택된 위치의 prehead 특징 방향을 교사에 맞춘다."""
+    sf = student_feat.float()
+    tf = teacher_feat.detach().float()
+    if tf.shape[-2:] != sf.shape[-2:]:
+        tf = F.interpolate(tf, size=sf.shape[-2:], mode='bilinear', align_corners=False)
+    selected = (F.interpolate(mask.float()[:, None], size=sf.shape[-2:],
+                              mode='area') >= 0.5)[:, 0]
+    per = 1.0 - F.cosine_similarity(sf, tf, dim=1)
+    return (per * selected).sum() / selected.sum().clamp(min=1)
+
+
+def _qaf_aux_loss_sum(aux, lambda_cal, lambda_aux_ce, lambda_ctd, zero):
+    """clean total의 보조 항만 같은 키와 가중으로 합산한다(fp32)."""
+    def get(key):
+        return aux.get(key, zero).float()
+
+    return (lambda_cal * get('rbma_cal_loss')
+            + lambda_aux_ce * get('aux_ce') + get('gate_entropy')
+            + get('router_reg') + get('cefr_reg') + lambda_ctd * get('ctd_ce')
+            + get('m2f_loss') + get('router_ce') + get('vicreg')
+            + get('rca_readout') + get('fcr') + get('p43_mask_loss')
+            + get('p44_mutual_kl') + get('p44_rel_corr') + get('p44_hard_aux')
+            + get('p45_fogstyle') + get('p46_proto') + get('p46_confmargin')
+            + get('p47_2_uni'))
+
+
 def _qaf_pass_plan(enable: bool, single_pass: bool) -> tuple[bool, bool, bool]:
     """Return (degrade main input, run extra degraded pass, allow teacher)."""
     if single_pass and not enable:
@@ -787,6 +827,28 @@ def main(cfg, gpu, save_dir, logger):
     qaf_two_pass = bool(_qaf_tc.get('ENABLE', False))
     qaf_single_pass, qaf_extra_pass, qaf_use_teacher = _qaf_pass_plan(
         qaf_two_pass, bool(_qaf_tc.get('SINGLE_PASS', False)))
+    qaf_deg_full_loss = bool(_qaf_tc.get('DEG_FULL_LOSS', False))
+    _st_cfg = _qaf_tc.get('SELF_TEACHER', {}) or {}
+    qaf_st_on = bool(_st_cfg.get('ENABLE', False))
+    if qaf_st_on and not qaf_single_pass:
+        raise ValueError('TRAIN.QAF.SELF_TEACHER.ENABLE=true requires SINGLE_PASS=true')
+    if qaf_st_on and p46_mcc:
+        raise ValueError('TRAIN.QAF.SELF_TEACHER and P46.C2_MCC cannot both be enabled')
+    qaf_self_teacher = None
+    if qaf_st_on:
+        # [QAF-ST] EMA 사본 생성 전에 학습 특징 반환을 켠다.
+        _core._ret_fused_prehead = True
+        qaf_self_teacher = P46.EMATeacher(
+            _core, alpha=float(_st_cfg.get('EMA_ALPHA', 0.999)))
+        if is_rank0:
+            logger.info(f"[QAF-ST] self-teacher on — ema={_st_cfg.get('EMA_ALPHA', 0.999)} "
+                        f"kd_w={_st_cfg.get('KD_W', 0.5)} kd_t={_st_cfg.get('KD_T', 2.0)} "
+                        f"feat_w={_st_cfg.get('FEAT_W', 1.0)} "
+                        f"gate_correct={_st_cfg.get('GATE_CORRECT', True)}")
+        qaf_st_kd_w = float(_st_cfg.get('KD_W', 0.5))
+        qaf_st_kd_t = float(_st_cfg.get('KD_T', 2.0))
+        qaf_st_feat_w = float(_st_cfg.get('FEAT_W', 1.0))
+        qaf_st_gate_correct = bool(_st_cfg.get('GATE_CORRECT', True))
     # 항등 손실 가중: 두 패스면 TRAIN.QAF.IDENTITY_W, 단일 패스면 MODEL.QAF.IDENTITY_W.
     qaf_id_w = float(_qaf_tc.get('IDENTITY_W', _qaf_mc.get('IDENTITY_W', 0.1))
                      if qaf_two_pass else _qaf_mc.get('IDENTITY_W', 0.1))
@@ -811,6 +873,8 @@ def main(cfg, gpu, save_dir, logger):
         if qaf_single_pass and is_rank0:
             logger.info("[QAF] SINGLE_PASS=true: one forward on degraded inputs, "
                         "all losses on it, no clean pass, no teacher")
+            if qaf_deg_full_loss:
+                logger.info('[QAF-T] SINGLE_PASS=true: DEG_FULL_LOSS는 적용하지 않음')
             if _tck:
                 logger.info(f"[QAF] SINGLE_PASS=true: ignoring TEACHER_CKPT={_tck}")
         if qaf_use_teacher and _tck and os.path.isfile(_tck):
@@ -844,11 +908,14 @@ def main(cfg, gpu, save_dir, logger):
             logger.info(f"[QAF-T] two-pass on — degrade_p={_qaf_tc.get('DEGRADE_P', 0.5)} "
                         f"missing_frac={_qaf_tc.get('MISSING_FRAC', 0.2)} kd_w={qaf_kd_w} "
                         f"kd_t={qaf_kd_t} q_w={qaf_q_w} id_w={qaf_id_w} "
+                        f"deg_full_loss={qaf_deg_full_loss} "
                         f"clean_pass={qaf_clean_pass} model_qaf={qaf_model_on} "
                         f"teacher={'yes' if qaf_teacher is not None else 'no'} "
                         f"conflict_p={qaf_conf_p} conflict_modals={qaf_conf_modals} "  # [P56-A]
                         f"conflict_glare_frac={qaf_conf_glare}")
     _qaf_pareto_warned = False   # [P54-QAF] MMPareto 동시 사용 경고 1회용
+    _qaf_st_feat_warned = False  # [QAF-ST] 특징 탭 누락 경고 1회용
+    _qaf_first_logged = False    # [QAF-ST/DEG_FULL_LOSS] 첫 스텝 배선 확인 로그 1회용
 
     # ── train loop ──────────────────────────────────────────────────────────
     for epoch in range(start_epoch, epochs):
@@ -858,6 +925,8 @@ def main(cfg, gpu, save_dir, logger):
             sampler.set_epoch(epoch)      # [P46-C1] RCS는 DDP 여부와 무관하게 필요
         if p46_teacher is not None:
             p46_teacher.set_epoch(epoch)
+        if qaf_self_teacher is not None:
+            qaf_self_teacher.set_epoch(epoch)
         if p46_mem_log and torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()   # peak를 epoch 단위로 비교
         train_loss = cal_accum = aux_accum = gate_ent_accum = router_accum = 0.0
@@ -875,6 +944,7 @@ def main(cfg, gpu, save_dir, logger):
         cm_accum = 0.0                         # [E4] 혼동 쌍 margin 손실
         # [P54-QAF] 품질/항등/KD 손실 + 열화 비율 진단
         qaf_q_accum = qaf_id_accum = qaf_kd_accum = qaf_dce_accum = 0.0
+        qaf_daux_accum = qaf_st_kd_accum = qaf_st_feat_accum = qaf_st_gate_accum = 0.0
         qaf_deg_sum = 0.0; qaf_deg_n = 0; qaf_step_n = 0
         qaf_conf_sum = 0.0; qaf_conf_n = 0   # [P56-A] 충돌 표본 비율
         # [P47-2] uni-modal balance: 손실 + 모달별 CE/정확도 + OGM 계수
@@ -922,6 +992,10 @@ def main(cfg, gpu, save_dir, logger):
                                     .any(dim=1).float().mean())
                     qaf_deg_sum += _dg; qaf_deg_n += 1
                     qaf_conf_sum += _cf; qaf_conf_n += 1
+                    if qaf_self_teacher is not None:
+                        # [QAF-ST] 교사 forward 도 학생과 같은 autocast 로(fp32 forward 는 느리다).
+                        with autocast(enabled=train_cfg['AMP'], dtype=AMP_DTYPE):
+                            _st_logits, _st_fused = qaf_self_teacher(_clean, return_fused=True)
                     del _clean
                 with autocast(enabled=train_cfg['AMP'], dtype=AMP_DTYPE):
                     if qaf_single_pass:
@@ -959,6 +1033,34 @@ def main(cfg, gpu, save_dir, logger):
                              + p44_mkl + p44_rc + p44_hard + p45_sty + p46_proto
                              + p46_cm + p47_uni
                              + qaf_id_w * qaf_id + qaf_q_w * qaf_q_main)
+                    if qaf_self_teacher is not None:
+                        # [QAF-ST] clean 교사 중 정답과 일치한 유효 화소만 증류한다.
+                        _st_gate = lbl != trainset.ignore_label
+                        if qaf_st_gate_correct:
+                            _st_gate = _st_gate & (_st_logits.argmax(1) == lbl)
+                        _st_kd = _qaf_kd_kl_masked(
+                            _st_logits, logits, qaf_st_kd_t, _st_gate)
+                        _st_feat = _zero.float()
+                        if _st_fused is not None and 'fused_prehead' in aux:
+                            _st_feat = _qaf_feat_align(
+                                aux['fused_prehead'], _st_fused, _st_gate)
+                        elif is_rank0 and not _qaf_st_feat_warned:
+                            logger.warning('[QAF-ST] fused_prehead 누락 — feat 손실 0')
+                            _qaf_st_feat_warned = True
+                        total = total + qaf_st_kd_w * _st_kd + qaf_st_feat_w * _st_feat
+                        qaf_st_kd_accum += float(_st_kd)
+                        qaf_st_feat_accum += float(_st_feat)
+                        qaf_st_gate_accum += float(_st_gate.float().mean())
+                        if is_rank0 and not _qaf_first_logged:
+                            # 기동 직후 배선 확인용(1회): 손실 값·게이트 비율·특징 크기
+                            logger.info(
+                                f"[QAF-ST] first step: kd={float(_st_kd):.4f} "
+                                f"feat={float(_st_feat):.4f} "
+                                f"gate={float(_st_gate.float().mean()):.3f} "
+                                f"fused={tuple(aux['fused_prehead'].shape) if 'fused_prehead' in aux else None} "
+                                f"teacher_fused={tuple(_st_fused.shape) if _st_fused is not None else None}")
+                            _qaf_first_logged = True
+                        del _st_logits, _st_fused, _st_gate, _st_kd, _st_feat
 
                     # ── [R2] 연결 성분 단위 손실 (픽셀 헤드 로짓 기반) ──────────
                     comp = _zero
@@ -1073,6 +1175,18 @@ def main(cfg, gpu, save_dir, logger):
                         _d_ce = loss_fn(_dlogits, lbl)
                         _d_q = _daux.get('qaf_quality_loss', _zero)
                         _d_total = _d_ce + qaf_q_w * _d_q
+                        if qaf_deg_full_loss:
+                            _d_aux_loss = _qaf_aux_loss_sum(
+                                _daux, lambda_cal, lambda_aux_ce, lambda_ctd, _zero)
+                            _d_total = _d_total + _d_aux_loss
+                            qaf_daux_accum += float(_d_aux_loss)
+                            if is_rank0 and not _qaf_first_logged:
+                                # 기동 직후 배선 확인용(1회): 손상 패스 분할 손실·보조 손실 합
+                                logger.info(f"[QAF-T] first deg step: dce={float(_d_ce):.4f} "
+                                            f"daux={float(_d_aux_loss):.4f} "
+                                            f"keys={sorted(k for k in _daux if k != 'fused_prehead')}")
+                                _qaf_first_logged = True
+                            del _d_aux_loss
                         _kd_val = 0.0
                         if _t_logits is not None:
                             _kd = _qaf_kd_kl(_t_logits, _dlogits, qaf_kd_t)
@@ -1148,6 +1262,18 @@ def main(cfg, gpu, save_dir, logger):
                         _d_ce = loss_fn(_dlogits, lbl)
                         _d_q = _daux.get('qaf_quality_loss', _zero)
                         _d_total = _d_ce + qaf_q_w * _d_q
+                        if qaf_deg_full_loss:
+                            _d_aux_loss = _qaf_aux_loss_sum(
+                                _daux, lambda_cal, lambda_aux_ce, lambda_ctd, _zero)
+                            _d_total = _d_total + _d_aux_loss
+                            qaf_daux_accum += float(_d_aux_loss)
+                            if is_rank0 and not _qaf_first_logged:
+                                # 기동 직후 배선 확인용(1회): 손상 패스 분할 손실·보조 손실 합
+                                logger.info(f"[QAF-T] first deg step: dce={float(_d_ce):.4f} "
+                                            f"daux={float(_d_aux_loss):.4f} "
+                                            f"keys={sorted(k for k in _daux if k != 'fused_prehead')}")
+                                _qaf_first_logged = True
+                            del _d_aux_loss
                         _kd_val = 0.0
                         if _t_logits is not None:
                             _kd = _qaf_kd_kl(_t_logits, _dlogits, qaf_kd_t)
@@ -1223,6 +1349,8 @@ def main(cfg, gpu, save_dir, logger):
                     # [P46-C2] optimizer step 직후에만 갱신 — micro-step마다 돌리면
                     # 같은 파라미터 상태를 여러 번 평균해 실효 EMA 감쇠가 왜곡된다.
                     p46_teacher.update(global_update)
+                if qaf_self_teacher is not None:
+                    qaf_self_teacher.update(global_update)
                 if lora_norm_cap > 0:
                     # per-modality slice별 cap (b[m] (attn_dim,r)) — 방향 보존 renorm.
                     # [E-LORA] 3D (M,d,r): 모달 슬라이스별 cap(기존). 2D (d,r): 모달
@@ -1329,13 +1457,21 @@ def main(cfg, gpu, save_dir, logger):
                 writer.add_scalar('qaf/quality_loss', qaf_q_accum / _den, epoch)
                 writer.add_scalar('qaf/identity_loss', qaf_id_accum / _den, epoch)
                 writer.add_scalar('qaf/kd_loss', qaf_kd_accum / _den, epoch)
+                writer.add_scalar('qaf/deg_aux_loss', qaf_daux_accum / _den, epoch)
+                writer.add_scalar('qaf/st_kd', qaf_st_kd_accum / _den, epoch)
+                writer.add_scalar('qaf/st_feat', qaf_st_feat_accum / _den, epoch)
+                writer.add_scalar('qaf/st_gate', qaf_st_gate_accum / _den, epoch)
                 writer.add_scalar('qaf/deg_frac', _degf, epoch)
                 writer.add_scalar('qaf/conflict_frac', _conff, epoch)
                 logger.info(
                     f"[QAF-T] sev_max={_qaf_sev_cap(qaf_sev_sched, epoch):.2f} deg_frac={_degf:.3f} "
                     f"conflict_frac={_conff:.3f} "
                     f"kd={qaf_kd_accum / _den:.4f} q={qaf_q_accum / _den:.4f} "
-                    f"id={qaf_id_accum / _den:.4f} dce={qaf_dce_accum / _den:.4f}")
+                    f"id={qaf_id_accum / _den:.4f} dce={qaf_dce_accum / _den:.4f} "
+                    f"daux={qaf_daux_accum / _den:.4f} "
+                    f"st_kd={qaf_st_kd_accum / _den:.4f} "
+                    f"st_feat={qaf_st_feat_accum / _den:.4f} "
+                    f"st_gate={qaf_st_gate_accum / _den:.4f}")
             # 감사 2026-07-21: wandb 전용이던 항들을 tb에도 (오프라인 서버에서
             # gate 붕괴/router reg 궤적이 소실되던 문제)
             writer.add_scalar('train/gate_entropy', gate_ent_accum / (it + 1), epoch)

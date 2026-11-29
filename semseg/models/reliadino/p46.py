@@ -360,6 +360,11 @@ class EMATeacher:
     def __init__(self, model: nn.Module, alpha: float = 0.999):
         self.alpha = float(alpha)
         self.ema = copy.deepcopy(model)
+        # 🔴 인코더 탭 hook 은 원본 인스턴스를 잡은 클로저라 deepcopy 로 옮겨지지 않는다
+        #    → 사본에 다시 건다(없으면 탭 인코더에서 teacher forward 가 KeyError).
+        for _m in self.ema.modules():
+            if hasattr(_m, 'rebind_tap_hooks'):
+                _m.rebind_tap_hooks()
         self.ema.eval()
         for p in self.ema.parameters():
             p.requires_grad_(False)
@@ -383,13 +388,14 @@ class EMATeacher:
             pt.data.mul_(a).add_(ps.data.detach(), alpha=1.0 - a)
 
     @torch.no_grad()
-    def __call__(self, inputs: Sequence[torch.Tensor]) -> torch.Tensor:
+    def __call__(self, inputs: Sequence[torch.Tensor], return_fused: bool = False):
         self.ema.eval()
         out = self.ema(list(inputs), True)
         logits = out[0]
         del out
+        fused = getattr(self.ema, '_last_fused_prehead', None) if return_fused else None
         self._clear_diag()
-        return logits
+        return (logits, fused) if return_fused else logits
 
     def _clear_diag(self) -> None:
         """🔴 메모리: teacher의 eval-경로 분석 탭(`_last_*`)을 즉시 해제한다.

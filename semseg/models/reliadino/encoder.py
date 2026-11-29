@@ -626,6 +626,18 @@ class FrozenViTEncoder(nn.Module):
             self._tap_buf[slot] = out[0] if isinstance(out, tuple) else out
         return hook
 
+    def rebind_tap_hooks(self) -> None:
+        """deepcopy 로 만든 사본에서 호출한다(EMA 교사 등).
+
+        탭 hook 은 `self` 를 잡은 클로저라 deepcopy 해도 **원본** 인코더의 `_tap_buf` 에
+        쓴다 → 사본의 `_tap_buf` 가 비어 forward 가 KeyError 로 죽는다(2026-11-30 CPU
+        스모크에서 확인). 사본 블록의 낡은 hook 을 지우고 사본 자신에게 다시 건다.
+        탭이 없으면(tap_layers == []) 아무것도 하지 않는다."""
+        for j, li in enumerate(self.tap_layers):
+            blk = self.backbone.blocks[li]
+            blk._forward_hooks.clear()
+            blk.register_forward_hook(self._tap_hook(j))
+
     @staticmethod
     def _create(timm, name, fallback, pretrained, img_size):
         # [HF-offline workaround 2026-07-28] RELIADINO_LOCAL_BACKBONE env가 있으면
