@@ -379,10 +379,41 @@ class EMATeacher:
                 pt.data = ps.data                 # frozen → 저장소 공유
                 shared += 1
         self.n_shared, self.n_ema = shared, len(self._pairs)
+        self.frozen = False
+
+    @torch.no_grad()
+    def load_frozen(self, state_dict) -> Tuple[int, int]:
+        """[QAF-ST FROZEN] 학습이 끝난 체크포인트를 교사 사본에 싣고 갱신을 끈다.
+
+        학습 대상 파라미터와 버퍼만 싣는다. frozen 파라미터는 student 와 저장소를
+        공유하므로 건드리지 않는다(같은 백본이라 값이 같다). 학습 대상 파라미터가
+        체크포인트에 하나라도 없거나 크기가 다르면 중단한다(조용한 부분 로드 금지).
+        반환 = (실은 파라미터 수, 실은 버퍼 수).
+        """
+        sd = {(k[7:] if k.startswith('module.') else k): v for k, v in state_dict.items()}
+        train_ids = {id(pt) for _, pt in self._pairs}
+        n_p = 0
+        for name, pt in self.ema.named_parameters():
+            if id(pt) not in train_ids:
+                continue
+            if name not in sd or tuple(sd[name].shape) != tuple(pt.shape):
+                raise RuntimeError(
+                    f"[QAF-ST FROZEN] teacher ckpt 에 학습 파라미터 없음/크기 불일치: {name}")
+            pt.data.copy_(sd[name].to(pt.device, pt.dtype))
+            n_p += 1
+        n_b = 0
+        for name, buf in self.ema.named_buffers():
+            if name in sd and tuple(sd[name].shape) == tuple(buf.shape):
+                buf.data.copy_(sd[name].to(buf.device, buf.dtype))
+                n_b += 1
+        self.frozen = True
+        return n_p, n_b
 
     @torch.no_grad()
     def update(self, step: int) -> None:
         """MIC/DACS 관행: a_t = min(1 − 1/(t+1), alpha) — 초기엔 빠르게 따라붙는다."""
+        if self.frozen:
+            return
         a = min(1.0 - 1.0 / (step + 1.0), self.alpha)
         for ps, pt in self._pairs:
             pt.data.mul_(a).add_(ps.data.detach(), alpha=1.0 - a)

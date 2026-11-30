@@ -845,6 +845,19 @@ def main(cfg, gpu, save_dir, logger):
                         f"kd_w={_st_cfg.get('KD_W', 0.5)} kd_t={_st_cfg.get('KD_T', 2.0)} "
                         f"feat_w={_st_cfg.get('FEAT_W', 1.0)} "
                         f"gate_correct={_st_cfg.get('GATE_CORRECT', True)}")
+        # [QAF-ST FROZEN] FROZEN_CKPT 가 있으면 교사 = 그 체크포인트(갱신 없음). 기본 '' = EMA 자기 교사.
+        _st_fck = str(_st_cfg.get('FROZEN_CKPT', '') or '')
+        if _st_fck:
+            if not os.path.isfile(_st_fck):
+                raise FileNotFoundError(f'TRAIN.QAF.SELF_TEACHER.FROZEN_CKPT 없음: {_st_fck}')
+            _st_ts = torch.load(_st_fck, map_location='cpu')
+            _st_np, _st_nb = qaf_self_teacher.load_frozen(
+                _st_ts.get('model_state_dict', _st_ts))
+            del _st_ts
+            if is_rank0:
+                logger.info(f"[QAF-ST] FROZEN teacher 로드: {_st_fck} "
+                            f"(params {_st_np}/{qaf_self_teacher.n_ema}, buffers {_st_nb}) "
+                            f"— EMA 갱신 끔")
         qaf_st_kd_w = float(_st_cfg.get('KD_W', 0.5))
         qaf_st_kd_t = float(_st_cfg.get('KD_T', 2.0))
         qaf_st_feat_w = float(_st_cfg.get('FEAT_W', 1.0))
