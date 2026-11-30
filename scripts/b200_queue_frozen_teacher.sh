@@ -6,7 +6,7 @@ set -u
 B=/home/hyunjincho/jemo_maeng/src/Project/Drone/frozenT_20261130
 R=$B/repo; PY=/home/hyunjincho/miniconda3/envs/MMSS_SAM/bin/python
 CFG=$1; NAME=$2; LD=$B/lanes/$NAME; LK=$B/locks; mkdir -p $LD $LK
-T=$($PY -c "import yaml,sys;print(yaml.safe_load(open(sys.argv[1]))['TRAIN']['QAF']['SELF_TEACHER']['FROZEN_CKPT'])" $R/$CFG)
+T=$($PY -c "import yaml,sys;q=yaml.safe_load(open(sys.argv[1]))['TRAIN']['QAF'];print((q.get('SELF_TEACHER') or {}).get('FROZEN_CKPT') or q.get('TEACHER_CKPT') or '')" $R/$CFG)   # 동결 교사(단일 패스) 또는 두 패스 교사
 log(){ echo "$(date '+%F %T') $*" >> $LD/queue.log; }
 [ -f "$T" ] || { log "교사 체크포인트 없음: $T — 중단"; exit 1; }
 isfree(){ local g=$1 m u id n
