@@ -283,6 +283,22 @@ def _qaf_apply_cap(clean_list, deg_list, labels, cap):
     return out, lab
 
 
+def _qaf_restore_clean_samples(clean_list, deg_list, labels, keep_clean):
+    """선택된 표본의 모든 센서와 QAF 라벨을 Degrader의 clean 상태로 되돌린다."""
+    if not bool(keep_clean.any()):
+        return deg_list, labels
+    out = [torch.where(keep_clean.view(-1, *([1] * (deg.dim() - 1))), clean, deg)
+           for clean, deg in zip(clean_list, deg_list)]
+    lab = {
+        key: torch.where(keep_clean.view(-1, *([1] * (value.dim() - 1))),
+                         torch.ones_like(value) if key == 'presence' else torch.zeros_like(value),
+                         value)
+        if torch.is_tensor(value) else value
+        for key, value in labels.items()
+    }
+    return out, lab
+
+
 def _qaf_kd_kl(teacher_logits, student_logits, T):
     """KL(교사 clean ‖ 학생 열화), 온도 T. 교사는 detach. fp32."""
     tl = teacher_logits.detach().float()
@@ -827,6 +843,17 @@ def main(cfg, gpu, save_dir, logger):
     qaf_two_pass = bool(_qaf_tc.get('ENABLE', False))
     qaf_single_pass, qaf_extra_pass, qaf_use_teacher = _qaf_pass_plan(
         qaf_two_pass, bool(_qaf_tc.get('SINGLE_PASS', False)))
+    qaf_clean_p = float(_qaf_tc.get('CLEAN_SAMPLE_P', 0.0))
+    if not 0.0 <= qaf_clean_p < 1.0:
+        raise ValueError('TRAIN.QAF.CLEAN_SAMPLE_P must be in [0, 1)')
+    if qaf_clean_p > 0.0 and not qaf_single_pass:
+        raise ValueError('TRAIN.QAF.CLEAN_SAMPLE_P > 0 requires SINGLE_PASS=true')
+    qaf_clean_gen = (torch.Generator(device='cpu').manual_seed(
+        int(_qaf_tc.get('SEED', 0)) + 7919 + (dist.get_rank() if ddp_enable else 0))
+        if qaf_clean_p > 0.0 else None)
+    if qaf_clean_p > 0.0 and is_rank0:
+        logger.info(f'[QAF] CLEAN_SAMPLE_P={qaf_clean_p}: '
+                    '표본 단위로 이 확률만큼 온전한 입력을 그대로 쓴다')
     qaf_deg_full_loss = bool(_qaf_tc.get('DEG_FULL_LOSS', False))
     _st_cfg = _qaf_tc.get('SELF_TEACHER', {}) or {}
     qaf_st_on = bool(_st_cfg.get('ENABLE', False))
@@ -959,6 +986,7 @@ def main(cfg, gpu, save_dir, logger):
         qaf_q_accum = qaf_id_accum = qaf_kd_accum = qaf_dce_accum = 0.0
         qaf_daux_accum = qaf_st_kd_accum = qaf_st_feat_accum = qaf_st_gate_accum = 0.0
         qaf_deg_sum = 0.0; qaf_deg_n = 0; qaf_step_n = 0
+        qaf_clean_sum = 0; qaf_clean_n = 0
         qaf_conf_sum = 0.0; qaf_conf_n = 0   # [P56-A] 충돌 표본 비율
         # [P47-2] uni-modal balance: 손실 + 모달별 CE/정확도 + OGM 계수
         uni_accum = 0.0
@@ -997,6 +1025,13 @@ def main(cfg, gpu, save_dir, logger):
                     _clean = [s.detach() for s in sample]
                     sample, _qlab = qaf_degrader(_clean, modals)
                     sample, _qlab = _qaf_apply_cap(_clean, sample, _qlab, _cap)
+                    if qaf_clean_p > 0.0:
+                        _keep_clean = (torch.rand(sample[0].shape[0], generator=qaf_clean_gen)
+                                       < qaf_clean_p).to(sample[0].device)
+                        qaf_clean_sum += int(_keep_clean.sum())
+                        qaf_clean_n += _keep_clean.numel()
+                        sample, _qlab = _qaf_restore_clean_samples(
+                            _clean, sample, _qlab, _keep_clean)
                     with torch.no_grad():
                         _dg = float(((_qlab['severity'] > 0)
                                      | (_qlab['presence'] < 0.5)).float().mean())
@@ -1466,6 +1501,7 @@ def main(cfg, gpu, save_dir, logger):
             if qaf_two_pass or qaf_model_on:
                 _den = max(it + 1, 1)
                 _degf = (qaf_deg_sum / qaf_deg_n) if qaf_deg_n > 0 else 0.0
+                _cleanf = (qaf_clean_sum / qaf_clean_n) if qaf_clean_n > 0 else 0.0
                 _conff = (qaf_conf_sum / qaf_conf_n) if qaf_conf_n > 0 else 0.0  # [P56-A]
                 writer.add_scalar('qaf/quality_loss', qaf_q_accum / _den, epoch)
                 writer.add_scalar('qaf/identity_loss', qaf_id_accum / _den, epoch)
@@ -1475,9 +1511,11 @@ def main(cfg, gpu, save_dir, logger):
                 writer.add_scalar('qaf/st_feat', qaf_st_feat_accum / _den, epoch)
                 writer.add_scalar('qaf/st_gate', qaf_st_gate_accum / _den, epoch)
                 writer.add_scalar('qaf/deg_frac', _degf, epoch)
+                writer.add_scalar('qaf/clean_sample_frac', _cleanf, epoch)
                 writer.add_scalar('qaf/conflict_frac', _conff, epoch)
                 logger.info(
                     f"[QAF-T] sev_max={_qaf_sev_cap(qaf_sev_sched, epoch):.2f} deg_frac={_degf:.3f} "
+                    f"clean_frac={_cleanf:.3f} "
                     f"conflict_frac={_conff:.3f} "
                     f"kd={qaf_kd_accum / _den:.4f} q={qaf_q_accum / _den:.4f} "
                     f"id={qaf_id_accum / _den:.4f} dce={qaf_dce_accum / _den:.4f} "
