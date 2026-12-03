@@ -299,6 +299,19 @@ def _qaf_restore_clean_samples(clean_list, deg_list, labels, keep_clean):
     return out, lab
 
 
+def _qaf_match_presence(clean_list, student_list, presence):
+    """[QAF-ST MATCH_PRESENCE] 교사 입력 = 학생에게 남아 있는 센서만 clean, 제거된 센서는 학생과 같은 값.
+
+    presence (B,M): 1 = 센서 존재(온전 또는 열화), 0 = 제거. 제거된 (표본, 센서)는 학생 입력을
+    그대로 쓰므로(0 채움) 교사와 학생이 가진 정보 집합이 같아지고, 둘의 차이는 열화뿐이다.
+    """
+    out = []
+    for m, (c, s) in enumerate(zip(clean_list, student_list)):
+        pres = presence[:, m].view(-1, *([1] * (c.dim() - 1))).to(c.device)
+        out.append(torch.where(pres > 0.5, c, s.detach().to(c.dtype)))
+    return out
+
+
 def _qaf_kd_kl(teacher_logits, student_logits, T):
     """KL(교사 clean ‖ 학생 열화), 온도 T. 교사는 detach. fp32."""
     tl = teacher_logits.detach().float()
@@ -889,6 +902,11 @@ def main(cfg, gpu, save_dir, logger):
         qaf_st_kd_t = float(_st_cfg.get('KD_T', 2.0))
         qaf_st_feat_w = float(_st_cfg.get('FEAT_W', 1.0))
         qaf_st_gate_correct = bool(_st_cfg.get('GATE_CORRECT', True))
+        # [QAF-ST MATCH_PRESENCE] 기본 false = 기존 동작(교사는 전체 센서 clean 뷰).
+        qaf_st_match_presence = bool(_st_cfg.get('MATCH_PRESENCE', False))
+        if is_rank0 and qaf_st_match_presence:
+            logger.info('[QAF-ST] MATCH_PRESENCE=true: 교사 입력에서 학생에게 제거된 센서를 '
+                        '같이 제거(교사 = 남은 센서의 clean 뷰)')
     # 항등 손실 가중: 두 패스면 TRAIN.QAF.IDENTITY_W, 단일 패스면 MODEL.QAF.IDENTITY_W.
     qaf_id_w = float(_qaf_tc.get('IDENTITY_W', _qaf_mc.get('IDENTITY_W', 0.1))
                      if qaf_two_pass else _qaf_mc.get('IDENTITY_W', 0.1))
@@ -1043,7 +1061,10 @@ def main(cfg, gpu, save_dir, logger):
                     if qaf_self_teacher is not None:
                         # [QAF-ST] 교사 forward 도 학생과 같은 autocast 로(fp32 forward 는 느리다).
                         with autocast(enabled=train_cfg['AMP'], dtype=AMP_DTYPE):
-                            _st_logits, _st_fused = qaf_self_teacher(_clean, return_fused=True)
+                            _st_in = (_qaf_match_presence(_clean, sample, _qlab['presence'])
+                                      if qaf_st_match_presence else _clean)
+                            _st_logits, _st_fused = qaf_self_teacher(_st_in, return_fused=True)
+                            del _st_in
                     del _clean
                 with autocast(enabled=train_cfg['AMP'], dtype=AMP_DTYPE):
                     if qaf_single_pass:
