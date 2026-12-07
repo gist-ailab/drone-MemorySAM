@@ -196,7 +196,7 @@ Table~\ref{tab:robust} evaluates robustness with the benchmark of~\cite{mmssbenc
 % judgment-ledger:117 (reproduction (a) EMM 31.53, NM .20 5.52; retrained (b) EMM 45.52); current.md (4) CAFuser (b) EMM 46.50;
 % MAGIC 44.97: arXiv 2503.18445 Table 7 (mIoU_EMM^Avg, MiT-B2, val).
 
-Exposing existing fusion models to the same synthetic degradation and sensor dropout during training does not close the gap (Table~\ref{tab:retrained}): re-trained with our degradation curriculum, DGFusion and CAFuser gain robustness but stay below our model on both clean accuracy and the EMM average of the test set. The re-trained baselines see the degradation as single-pass augmentation, without the clean pass and the teacher of C2D2, so this comparison concerns the architecture (frozen foundation backbone, sensor-specific adapters, and high-resolution path) rather than the training scheme.
+Exposing existing fusion models to the same synthetic degradation and sensor dropout during training does not close the gap (Table~\ref{tab:retrained}): re-trained with our sensor-specific degradation and sensor removal, DGFusion and CAFuser gain robustness but stay below our model on both clean accuracy and the EMM average of the test set. The re-trained baselines see the degradation as single-pass augmentation, without the clean pass and the teacher of C2D2, so this comparison concerns the architecture (frozen foundation backbone, sensor-specific adapters, and high-resolution path) rather than the training scheme.
 
 When only one sensor is available (Fig.~\ref{fig:robust}b), the released DGFusion weights collapse to 7.5 mIoU with RGB alone and to 1.1 with event or LiDAR alone, while still reaching 43.3 with depth alone. Training with degraded inputs lifts every single-sensor score, most strongly for RGB (49.0 for the re-trained DGFusion and 54.2 for our model).
 % Sources: judgment-ledger:130 (official weights single-sensor 7.50/43.33/1.13/1.13); judgment-ledger:117 (retrained 49.0/44.5/25.0/25.0; Q2 3 seeds 53.9/46.0/31.0/22.9).
@@ -237,7 +237,7 @@ CAFuser$^{\dagger}$~\cite{cafuser2025} & Swin-T & \second{55.79} & \second{46.50
 Ours & DINOv3-L & \best{57.74} & \best{48.66} \\
 \bottomrule
 \end{tabular*}
-\tabnote{$^{\dagger}$Re-trained by us with the degradation curriculum of C2D2 applied as single-pass augmentation (no clean pass, no teacher). EMM Avg: mean over the 15 non-empty sensor subsets with the others zero-filled, test set, same evaluation code for all rows.}
+\tabnote{$^{\dagger}$Re-trained by us with the sensor-specific degradation and sensor removal of C2D2, applied at full severity throughout training as single-pass augmentation (no clean pass, no teacher). EMM Avg: mean over the 15 non-empty sensor subsets with the others zero-filled, test set, same evaluation code for all rows.}
 \end{table}
 
 % ---------------------------------------------------------------------------
