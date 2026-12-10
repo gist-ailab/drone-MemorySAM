@@ -4,7 +4,7 @@
 \centering
 % Source: figures/src/fig_c2d2_standalone.tex + latex/figures/fig_c2d2.tex (TikZ), built by build.sh (user 2026-11-13: training and network in two figures).
 \includegraphics[width=\textwidth]{figures/fig_c2d2.pdf}
-\caption{Training. Each sensor of a training sample is independently removed (zero-filled) or corrupted by a sensor-specific operator with probability $p$, and the model (Fig.~\ref{fig:arch}) is run once on this input and supervised by the labels $y$ (Section~\ref{sec:m_train}). No input marks the affected sensors. The severity of the corruption rises during the first epochs. At test time the model is run once, as trained. \todo{figure to be redrawn: it still shows the earlier two-pass scheme with a teacher}}
+\caption{Training. Each sensor of a training sample is independently removed (zero-filled) or corrupted by a sensor-specific operator with probability $p$, and the model (Fig.~\ref{fig:arch}) is run once on this input and supervised by the labels $y$ (Section~\ref{sec:m_train}). No input marks the affected sensors. The severity of the corruption rises during the first epochs. At test time the model is run once, as trained.}
 \label{fig:overview}
 \end{figure*}
 % Comparison table and audit for this section: repo .claude_logs/research/novelty-and-related-work.md and

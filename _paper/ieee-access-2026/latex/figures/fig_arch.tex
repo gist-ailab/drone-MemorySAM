@@ -1,4 +1,6 @@
-% Fig. 1 — architecture overview (TikZ; redraw guide: ../notes/figure_guide.md §3).
+% Fig. 2 — architecture overview (TikZ; redraw guide: ../notes/figure_guide.md §3).
+% 2026-12-11 (user): Structure-Guided Adapter added — guidance box fed by the conv stem (offsets and modulation, shared by the
+%   sensors) and one adapter marker per sensor lane after blocks 6/12/18/24 (sga.py, MODEL.SGA GUIDE side, PASS offsets, inblock).
 % Final redraw 2026-11-10 (user "Fig.1 재작도 진행해줘"): no line crosses another line or a label.
 %   - high-resolution path and the intermediate-feature taps moved to a top band that enters the FPN from above,
 %   - sensor router fed by a token bus below the fusion and joined at the logits, so its line crosses nothing,
@@ -33,7 +35,7 @@
 ]
 \newcommand{\plussign}[2]{\draw[#2, line width=0.55pt] (#1.north) -- (#1.south) (#1.west) -- (#1.east);}
 % ======================= network architecture (Fig. 2; the training panel moved to fig_c2d2.tex, user 2026-11-13) =======================
-\node[ttl, anchor=west] at (0.0,7.55) {One frozen backbone, sensor-specific adapters, cross-modal fusion};
+\node[ttl, anchor=west] at (0.0,7.55) {One frozen backbone, sensor-specific LoRA, structure-guided adapters, cross-modal fusion};
 
 % --- sensor thumbnails ---
 \foreach \s/\f/\c/\yy in {RGB/rgb/cRGB/5.0, Depth/depth/cDep/3.85, Event/event/cEvt/2.7, LiDAR/lidar/cLid/1.55}{
@@ -53,11 +55,11 @@
   \node[text=\c, font=\sffamily\bfseries\fontsize{5.6}{6.6}\selectfont, inner sep=0pt] at (2.31,\yy) {LoRA};
   \foreach \k in {0,...,3}{
     \draw[draw=bd, fill=g20, line width=0.35pt] (2.82+0.52*\k,\yy-0.16) rectangle (3.18+0.52*\k,\yy+0.16);
-    \fill[\c] (3.25+0.52*\k,\yy) circle (0.045);
+    \draw[draw=acc, fill=white, line width=0.55pt] (3.25+0.52*\k-0.062,\yy-0.062) rectangle (3.25+0.52*\k+0.062,\yy+0.062);
   }
   \draw[flow] (in\s.east) -- (1.97,\yy);
 }
-\node[sub] at (3.4,1.12) {LoRA on Q, V of every block};
+\node[sub] at (3.4,1.12) {LoRA on Q, V;\enspace\tikz[baseline=-0.6ex]{\draw[draw=acc, fill=white, line width=0.55pt] (0,-0.062) rectangle (0.124,0.062);}\,SGA adapter};
 
 % --- per-sensor final-block tokens T_s, a bus to the router, straight lines into the fusion ---
 \node[sub, align=center] at (5.5,5.5) {$T_s$\\(stride 16)};
@@ -113,6 +115,12 @@
 \draw[plain, rounded corners=1.2pt] (2.3,6.73) rectangle (3.65,7.17);
 \node[text=ink] at (2.975,6.95) {conv stem};
 \draw[flow] (3.65,6.95) -- (4.0,6.95);
+% --- SGA guidance (trained, ours): sensors mixed position-wise -> offsets and modulation, shared by all sensor lanes ---
+\draw[trained, rounded corners=1.2pt] (1.95,6.08) rectangle (4.6,6.55);
+\node[ttl, anchor=west] at (2.02,6.42) {SGA guidance};
+\node[sub, anchor=west] at (2.02,6.2) {offsets $\Delta$, modulation $M$};
+\draw[tflow] (2.975,6.73) -- (2.975,6.55);
+\draw[tflow] (3.27,6.08) -- (3.27,5.85);
 \draw[plain, rounded corners=1.2pt] (4.0,6.73) rectangle (6.95,7.17);
 \node[text=ink] at (5.475,6.95) {deformable extractors ($\times$6)};
 \draw[->, draw=mut, line width=0.45pt, dash pattern=on 1.4pt off 1pt] (5.475,6.3) -- (5.475,6.73);
