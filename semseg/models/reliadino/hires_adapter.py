@@ -83,6 +83,10 @@ class MSDeformAttnTorch(nn.Module):
         self.attention_weights = nn.Linear(d_model, n_heads * n_levels * n_points)
         self.value_proj = nn.Linear(d_model, self.value_dim)
         self.output_proj = nn.Linear(self.value_dim, d_model)
+        # [SENSOR_SELECT] tap 모드 분석용: 평가 때 (레벨×포인트) softmax 가중치를 잠시
+        # 보관한다(grad 없음). stash_attn 이 꺼져 있으면 아무것도 저장하지 않는다.
+        self.stash_attn = False
+        self._last_attn = None
         self._reset_parameters()
 
     def _reset_parameters(self):
@@ -114,6 +118,8 @@ class MSDeformAttnTorch(nn.Module):
             N, Lq, self.n_heads, self.n_levels, self.n_points, 2)
         attn = self.attention_weights(query).view(N, Lq, self.n_heads, self.n_levels * self.n_points)
         attn = F.softmax(attn, -1).view(N, Lq, self.n_heads, self.n_levels, self.n_points)
+        if self.stash_attn and not self.training:
+            self._last_attn = attn.detach()
         # reference_points (N,Lq,n_levels,2) → sampling_locations 는 격자 크기로 정규화
         offset_normalizer = torch.as_tensor(
             [[w, h] for h, w in value_spatial_shapes],
@@ -156,11 +162,16 @@ class SpatialPrior(nn.Module):
     """센서별 전처리 이미지 → DIM 레벨 prior (c1 s4, c2 s8, c3 s16, c4 s32), 모달 합산.
 
     MODE shared_stem: 스템 가중치는 모달 공유, 레벨별 1×1 투영만 센서별.
-         per_modal   : 스템도 센서별. 센서별 레벨 특징은 TAPS per_modal 과 같은 방식으로 합산."""
+         per_modal   : 스템도 센서별. 센서별 레벨 특징은 TAPS per_modal 과 같은 방식으로 합산.
+
+    sensor_select True(SENSOR_SELECT stem|both): 레벨 k 마다 센서 공유 1×1 conv sel[k]
+    (dim→1)로 센서별 투영 특징의 점수를 구해 센서 축 softmax 로 가중합한다
+    (out_k = n·Σ_m w_m·pj_m). sel[k] 는 0 초기화라 초기에는 w_m=1/n = 단순 합과 같다."""
 
     def __init__(self, dim: int, stem_dim: int = 64, mode: str = 'shared_stem',
                  num_modalities: int = 4, norm: str = 'gn',
-                 modal_indices: Optional[Sequence[int]] = None):
+                 modal_indices: Optional[Sequence[int]] = None,
+                 sensor_select: bool = False):
         super().__init__()
         self.mode = str(mode).lower()
         if self.mode not in ('shared_stem', 'per_modal'):
@@ -168,6 +179,8 @@ class SpatialPrior(nn.Module):
         self.num_modalities = int(num_modalities)
         self.modal_indices = (tuple(range(self.num_modalities)) if modal_indices is None
                               else tuple(modal_indices))
+        self.sensor_select = bool(sensor_select)
+        self._last_sel = None           # [SENSOR_SELECT] 평가 때 레벨별 softmax 가중치 stash
         c = int(stem_dim)
         self._level_in = (c, 2 * c, 4 * c, 4 * c)
 
@@ -182,19 +195,53 @@ class SpatialPrior(nn.Module):
             self.stems = None
         # 레벨별 1×1 DIM 투영은 두 모드 공통으로 센서별(센서 특성은 투영에서).
         self.fcs = nn.ModuleList(_make_fc() for _ in range(self.num_modalities))
+        # [SENSOR_SELECT] stem 선택 conv: 센서 공유, 레벨별 dim→1. 0 초기화(초기 = 단순 합).
+        # none 에서는 등록하지 않아 state_dict 가 baseline 과 동일.
+        if self.sensor_select:
+            self.sel = nn.ModuleList(nn.Conv2d(dim, 1, 1) for _ in range(4))
+            for conv in self.sel:
+                nn.init.constant_(conv.weight.data, 0.0)
+                nn.init.constant_(conv.bias.data, 0.0)
+        else:
+            self.sel = None
 
     def forward(self, x_list: List[torch.Tensor]) -> List[torch.Tensor]:
         if len(x_list) != self.num_modalities:
             raise ValueError(f"[HIRES] SPM 모달 수 불일치: 입력 {len(x_list)} vs "
                              f"num_modalities {self.num_modalities}.")
-        acc: List = [None, None, None, None]
+        if not self.sensor_select:
+            acc: List = [None, None, None, None]
+            for m in self.modal_indices:
+                stem = self.stems[m] if self.mode == 'per_modal' else self.stem
+                raws = stem(x_list[m])
+                for k in range(4):
+                    pj = self.fcs[m][k](raws[k])
+                    acc[k] = pj if acc[k] is None else acc[k] + pj
+            return acc
+        # [SENSOR_SELECT] 위치별 센서 선택. 센서별 pj 는 레벨마다 잠시 보관하되,
+        # 큰 pj 텐서를 stack 하지 않고 1채널 점수만 stack 해 메모리 복제를 피한다.
+        n = len(self.modal_indices)
+        per_level_pj: List = [[] for _ in range(4)]
         for m in self.modal_indices:
             stem = self.stems[m] if self.mode == 'per_modal' else self.stem
             raws = stem(x_list[m])
             for k in range(4):
-                pj = self.fcs[m][k](raws[k])
-                acc[k] = pj if acc[k] is None else acc[k] + pj
-        return acc
+                per_level_pj[k].append(self.fcs[m][k](raws[k]))
+        out: List = []
+        sel_weights: List = []
+        stash = (not self.training)
+        for k in range(4):
+            pjs = per_level_pj[k]                                    # n × (B,dim,Hk,Wk)
+            scores = torch.stack([self.sel[k](p) for p in pjs], 0)   # (n,B,1,Hk,Wk)
+            w = F.softmax(scores, dim=0)                             # 센서 축 softmax
+            out_k = pjs[0].new_zeros(pjs[0].shape)
+            for j in range(n):
+                out_k = out_k + w[j] * pjs[j]
+            out.append(float(n) * out_k)
+            if stash:
+                sel_weights.append(w.squeeze(2).permute(1, 0, 2, 3).detach())  # (B,n,Hk,Wk)
+        self._last_sel = sel_weights if stash else None
+        return out
 
 
 # ── ConvFFN / Extractor ──────────────────────────────────────────────────────
@@ -244,12 +291,13 @@ class Extractor(nn.Module):
     쿼리 c=[c2;c3;c4] 가 단일 레벨(탭 토큰 맵)을 샘플링해 갱신한다(injector 없음)."""
 
     def __init__(self, dim: int, n_heads: int = 8, n_points: int = 4,
-                 deform_ratio: float = 0.5, cffn_ratio: float = 0.25):
+                 deform_ratio: float = 0.5, cffn_ratio: float = 0.25, n_levels: int = 1):
         super().__init__()
         self.query_norm = nn.LayerNorm(dim)
         self.feat_norm = nn.LayerNorm(dim)
         self.attn = MSDeformAttnTorch(
-            d_model=dim, n_levels=1, n_heads=n_heads, n_points=n_points, ratio=deform_ratio)
+            d_model=dim, n_levels=n_levels, n_heads=n_heads, n_points=n_points,
+            ratio=deform_ratio)
         self.ffn = ConvFFN(in_features=dim, hidden_features=max(1, int(dim * cffn_ratio)))
         self.ffn_norm = nn.LayerNorm(dim)
 
@@ -265,11 +313,13 @@ class InteractionBlock(nn.Module):
     """블록 하나 = extractor 1개(+ 마지막 블록은 extra extractor 몇 개). 모두 같은 탭을 샘플링."""
 
     def __init__(self, dim: int, n_heads: int = 8, n_points: int = 4,
-                 deform_ratio: float = 0.5, cffn_ratio: float = 0.25, extra: int = 0):
+                 deform_ratio: float = 0.5, cffn_ratio: float = 0.25, extra: int = 0,
+                 n_levels: int = 1):
         super().__init__()
-        self.extractor = Extractor(dim, n_heads, n_points, deform_ratio, cffn_ratio)
+        self.extractor = Extractor(dim, n_heads, n_points, deform_ratio, cffn_ratio, n_levels)
         self.extra_extractors = (nn.ModuleList(
-            Extractor(dim, n_heads, n_points, deform_ratio, cffn_ratio) for _ in range(extra))
+            Extractor(dim, n_heads, n_points, deform_ratio, cffn_ratio, n_levels)
+            for _ in range(extra))
             if extra > 0 else None)
 
     def forward(self, c, reference_points, feat, value_spatial_shapes, query_shapes):
@@ -314,7 +364,8 @@ class HiResAdapter(nn.Module):
                  deform_ratio: float = 0.5, cffn_ratio: float = 0.25,
                  extra_extractors: int = 2, norm: str = 'gn',
                  modal_names: Optional[Sequence[str]] = None,
-                 modals: Optional[Sequence[str]] = None):
+                 modals: Optional[Sequence[str]] = None,
+                 sensor_select: str = 'none'):
         super().__init__()
         if num_taps != 4:
             raise ValueError(f"[HIRES] 4 상호작용 블록 설계이므로 탭 4개가 필요하다 "
@@ -334,9 +385,25 @@ class HiResAdapter(nn.Module):
             self.modal_indices = tuple(i for i, name in enumerate(modal_names)
                                        if name in modals)
 
+        # [SENSOR_SELECT] 고해상 경로 센서 선택 옵션 (none|tap|stem|both, 대소문자 무시).
+        sel = str(sensor_select).lower()
+        if sel not in ('none', 'tap', 'stem', 'both'):
+            raise ValueError(f"[HIRES] SENSOR_SELECT 는 none|tap|stem|both 이어야 한다 "
+                             f"(got {sensor_select!r}).")
+        self.sensor_select = sel
+        self.stem_select = sel in ('stem', 'both')   # stem 합 → 위치별 선택
+        self.tap_select = sel in ('tap', 'both')      # extractor 가 센서별 탭을 레벨로 읽음
+        # tap 선택 시 센서별 탭이 MSDeformAttn 의 레벨이 된다 → n_levels = 선택 센서 수.
+        n_sensors = len(self.modal_indices)
+        n_levels = n_sensors if self.tap_select else 1
+        # 분석용 stash(평가 모드에서만 채움). 학습·비활성 옵션에서는 None.
+        self._last_stem_sel = None    # stem/both: 레벨 4개 softmax 가중치 [(B,n,Hk,Wk)]×4
+        self._last_tap_attn = None    # tap/both: (n_extractors, B, n) 센서별 attn 질량
+
         self.spm = SpatialPrior(dim, stem_dim=stem_dim, mode=mode,
                                 num_modalities=num_modalities, norm=norm,
-                                modal_indices=self.modal_indices)
+                                modal_indices=self.modal_indices,
+                                sensor_select=self.stem_select)
         # 탭 투영: 센서별·슬롯별 LN2d + 1×1 (tap_in_dim → dim). 기존 경로와 별개.
         self.tap_proj = nn.ModuleList(
             nn.ModuleList(
@@ -345,12 +412,21 @@ class HiResAdapter(nn.Module):
             for _ in range(num_modalities))
         # 쿼리 3레벨(c2/c3/c4) level embed (공식 zeros init).
         self.level_embed = nn.Parameter(torch.zeros(3, dim))
-        # 상호작용 블록: 마지막 블록만 extra extractor.
+        # 상호작용 블록: 마지막 블록만 extra extractor. tap 선택이면 n_levels=센서 수.
         self.interactions = nn.ModuleList(
             InteractionBlock(dim, n_heads=n_heads, n_points=n_points,
                              deform_ratio=deform_ratio, cffn_ratio=cffn_ratio,
-                             extra=(extra_extractors if i == num_taps - 1 else 0))
+                             extra=(extra_extractors if i == num_taps - 1 else 0),
+                             n_levels=n_levels)
             for i in range(num_taps))
+        if self.tap_select:
+            # [SENSOR_SELECT] tap 분석용: 각 extractor 의 MSDeformAttn 이 평가 때
+            # softmax 가중치를 보관하도록 켠다(학습·비평가에서는 저장하지 않음).
+            for blk in self.interactions:
+                blk.extractor.attn.stash_attn = True
+                if blk.extra_extractors is not None:
+                    for ex in blk.extra_extractors:
+                        ex.attn.stash_attn = True
         self.up = nn.ConvTranspose2d(dim, dim, 2, 2)
         # 출력: 레벨별 GroupNorm + 1×1 fpn_dim 투영 ([s4,s8,s16,s32]).
         self.out_norm = nn.ModuleList(_norm2d(norm, dim) for _ in range(4))
@@ -366,6 +442,23 @@ class HiResAdapter(nn.Module):
         pj = self.tap_proj[modal_idx]
         return [pj[j](taps[j]) for j in range(self.num_taps)]
 
+    def _collect_tap_attn(self, n: int) -> Optional[torch.Tensor]:
+        """[SENSOR_SELECT] tap 분석용: 실행 순서(블록 4개 + 마지막 블록 extra)대로 각
+        extractor 의 softmax 가중치 (N,Lq,H,n,P)를 쿼리·head·포인트로 합·평균해 센서 축
+        질량 (B,n)(센서 축 합 1)을 만들고 쌓는다 → (n_extractors, B, n)."""
+        mats = []
+        for block in self.interactions:
+            extractors = [block.extractor]
+            if block.extra_extractors is not None:
+                extractors += list(block.extra_extractors)
+            for ex in extractors:
+                a = ex.attn._last_attn
+                if a is None:
+                    return None
+                # (N,Lq,H,n,P) → sum P → mean(Lq,H) → (B,n)
+                mats.append(a.sum(-1).mean(dim=(1, 2)))
+        return torch.stack(mats, dim=0) if mats else None
+
     @staticmethod
     def _add_aligned(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         """b 를 a 격자에 bilinear 정렬해 더한다(32 비배수 입력의 ±1 불일치 흡수)."""
@@ -374,13 +467,19 @@ class HiResAdapter(nn.Module):
         return a + b
 
     def forward(self, x_list: List[torch.Tensor],
-                taps: List[torch.Tensor]) -> List[torch.Tensor]:
-        """x_list: 센서별 (B,3,H,W). taps: 센서 합산·DIM 투영된 4개 (B,DIM,h,w).
+                taps: List) -> List[torch.Tensor]:
+        """x_list: 센서별 (B,3,H,W). taps:
+          none/stem — 센서 합산·DIM 투영된 4개 (B,DIM,h,w);
+          tap/both  — 슬롯 4개 × 센서 n개의 (B,DIM,h,w)(센서 순서 = modal_indices).
         → fpn_dim 레벨 리스트 [s4,s8,s16,s32]."""
         if taps is None or len(taps) != self.num_taps:
             raise ValueError("[HIRES] 어댑터가 켜졌는데 탭이 수집되지 않았다 "
                              "(MODEL.TAPS 를 켜고 LAYERS 를 4개로 두라).")
+        self._last_stem_sel = None
+        self._last_tap_attn = None
         c1, c2, c3, c4 = self.spm(x_list)
+        if self.stem_select and not self.training:
+            self._last_stem_sel = self.spm._last_sel
         B = c2.shape[0]
         shapes = [tuple(c.shape[-2:]) for c in (c2, c3, c4)]             # 쿼리 3레벨
         splits = [int(h) * int(w) for h, w in shapes]
@@ -389,13 +488,32 @@ class HiResAdapter(nn.Module):
         q3 = c3.flatten(2).transpose(1, 2) + self.level_embed[1]
         q4 = c4.flatten(2).transpose(1, 2) + self.level_embed[2]
         c = torch.cat([q2, q3, q4], dim=1)                              # (B, ΣHW, dim)
-        ref = _get_reference_points(shapes, c.device, c.dtype).expand(B, -1, -1, -1)
-        # 블록 i: 탭 i 를 단일 레벨 value 로
-        for i, block in enumerate(self.interactions):
-            tap = taps[i]
-            th, tw = int(tap.shape[-2]), int(tap.shape[-1])
-            feat = tap.flatten(2).transpose(1, 2)                       # (B, th*tw, dim)
-            c = block(c, ref, feat, [(th, tw)], shapes)
+        ref0 = _get_reference_points(shapes, c.device, c.dtype)          # (1, ΣHW, 1, 2)
+        if self.tap_select:
+            n = len(self.modal_indices)
+            ref = ref0.expand(B, -1, n, -1)                             # 같은 기준점 ×n 레벨
+            for i, block in enumerate(self.interactions):
+                slot = taps[i]                                          # 센서별 n개
+                if len(slot) != n:
+                    raise ValueError(f"[HIRES] tap 선택: 슬롯 {i} 센서 수 {len(slot)} "
+                                     f"vs 기대 {n}.")
+                feats, shapes_v = [], []
+                for t in slot:
+                    th, tw = int(t.shape[-2]), int(t.shape[-1])
+                    feats.append(t.flatten(2).transpose(1, 2))         # (B, th·tw, dim)
+                    shapes_v.append((th, tw))
+                feat = torch.cat(feats, dim=1)                         # (B, n·h·w, dim)
+                c = block(c, ref, feat, shapes_v, shapes)
+            if not self.training:
+                self._last_tap_attn = self._collect_tap_attn(n)
+        else:
+            ref = ref0.expand(B, -1, -1, -1)                           # (B, ΣHW, 1, 2)
+            # 블록 i: 탭 i 를 단일 레벨 value 로
+            for i, block in enumerate(self.interactions):
+                tap = taps[i]
+                th, tw = int(tap.shape[-2]), int(tap.shape[-1])
+                feat = tap.flatten(2).transpose(1, 2)                   # (B, th*tw, dim)
+                c = block(c, ref, feat, [(th, tw)], shapes)
         # 쿼리 → 레벨 맵 복원
         o2, o3, o4 = c.split(splits, dim=1)
         o2 = o2.transpose(1, 2).view(B, self.dim, shapes[0][0], shapes[0][1]).contiguous()

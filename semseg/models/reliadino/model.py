@@ -317,6 +317,7 @@ class ReliaDINO(nn.Module):
                  hires_cffn_ratio: float = 0.25,
                  hires_extra_extractors: int = 2,
                  hires_modals: Optional[Sequence[str]] = None,
+                 hires_sensor_select: str = 'none',
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
                  # 층을 만들지 않아 forward·state_dict 가 QAF 미도입본과 byte-동일).
                  qaf_enable: bool = False,
@@ -1097,7 +1098,8 @@ class ReliaDINO(nn.Module):
                 mode=hires_mode, n_heads=hires_n_heads, n_points=hires_n_points,
                 deform_ratio=hires_deform_ratio, cffn_ratio=hires_cffn_ratio,
                 extra_extractors=hires_extra_extractors,
-                modal_names=self.modalities, modals=hires_modals)
+                modal_names=self.modalities, modals=hires_modals,
+                sensor_select=hires_sensor_select)
 
         # [E-LORA] 학습가능 파라미터 수 보고(plan.md "파라미터 수 보고"). LoRA 항은
         # qkv 래퍼 안의 어댑터 텐서(.base 제외)만 센다. rank0 에서 한 줄만 출력한다.
@@ -1121,7 +1123,8 @@ class ReliaDINO(nn.Module):
             _hp = sum(p.numel() for p in self.hires.parameters())
             print(f"[HIRES] dim={hires_dim} mode={hires_mode} "
                   f"n_heads={hires_n_heads} n_points={hires_n_points} "
-                  f"extra_extractors={hires_extra_extractors} params={_hp:,}", flush=True)
+                  f"extra_extractors={hires_extra_extractors} "
+                  f"sensor_select={self.hires.sensor_select} params={_hp:,}", flush=True)
         if _rank0:
             n_lora = sum(p.numel() for n, p in self.named_parameters()
                          if p.requires_grad and '.attn.qkv.' in n and '.base.' not in n)
@@ -1277,13 +1280,21 @@ class ReliaDINO(nn.Module):
             if collect and self.encoder.last_taps:
                 lt = self.encoder.last_taps
                 if self.hires is not None and i in self.hires.modal_indices:
-                    # [HIRES] 센서 raw 탭을 즉시 DIM 투영해 슬롯별 합산을 누적한다
-                    # (raw 1024ch 를 센서 수만큼 들고 있지 않기 위해 — 다음 센서
-                    # forward 에서 last_taps 가 덮인다). 기존 taps_proj_permodal 과
-                    # 별개 파라미터라 아래 P43/TAPS 누적과 간섭하지 않는다.
+                    # [HIRES] 센서 raw 탭을 즉시 DIM 투영한다(raw 1024ch 를 센서 수만큼
+                    # 들고 있지 않기 위해 — 다음 센서 forward 에서 last_taps 가 덮인다).
+                    # 기존 taps_proj_permodal 과 별개 파라미터라 아래 P43/TAPS 누적과
+                    # 간섭하지 않는다. [SENSOR_SELECT] tap/both 에서는 슬롯별 합산 대신
+                    # 센서별로 보관한다(슬롯 4개 × 센서 n개, 센서 순서=modal_indices).
                     hpj = self.hires.project_sensor_taps(i, lt)
-                    self._hires_taps = (hpj if self._hires_taps is None
-                                        else [a + b for a, b in zip(self._hires_taps, hpj)])
+                    if self.hires.tap_select:
+                        if self._hires_taps is None:
+                            self._hires_taps = [[t] for t in hpj]
+                        else:
+                            for slot, t in zip(self._hires_taps, hpj):
+                                slot.append(t)
+                    else:
+                        self._hires_taps = (hpj if self._hires_taps is None
+                                            else [a + b for a, b in zip(self._hires_taps, hpj)])
                 if _permodal:
                     # [E1] 센서별 투영을 즉시 걸어 fpn_dim 으로 낮추고(원본 dim 미보유)
                     # 슬롯별로 모달 합산 → 융합은 이 합산이 담당(트렁크는 최종 feats
@@ -2658,6 +2669,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         hires_cffn_ratio=hires.get('CFFN_RATIO', 0.25),
         hires_extra_extractors=hires.get('EXTRA_EXTRACTORS', 2),
         hires_modals=hires.get('MODALS', None),
+        hires_sensor_select=hires.get('SENSOR_SELECT', 'none'),
         # [P54-QAF] 품질 인지 융합 (기본 OFF → 키 없으면 byte-동일)
         qaf_enable=qaf.get('ENABLE', False),
         qaf_mask_modals=qaf.get('MASK_MODALS', ['depth', 'lidar']),
