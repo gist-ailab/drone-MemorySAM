@@ -43,3 +43,5 @@
 | [2026-10-20-s2-sensorwise-mask-head-proposal.md](2026-10-20-s2-sensorwise-mask-head-proposal.md) | S2 센서별 마스크 임베딩 헤드 제안(what/where 분리, 공간 게이트 기각 근거, 약점 10건 보완 설계, 게이트 사전등록) — PRB-DRN-261020-01 |
 
 | [2026-10-28-hires-routed-lora-plan.md](2026-10-28-hires-routed-lora-plan.md) | 고해상 신호 구동 토큰 적응 LoRA 실험 계획(프로브 → 구현 → 1시드 → 3시드, 게이트 사전등록; P56-C 재검) — PRB-DRN-261020-01 |
+
+| [2026-12-10-cross-sensor-exchange-proposal.md](2026-12-10-cross-sensor-exchange-proposal.md) | 센서 간 저랭크 교환(후보 나) 제안서 — 동결 백본의 블록마다 센서별 어댑터 출력을 주고받고 무게는 받는 토큰과 주는 토큰으로 정함(마스크 없음). FuseAdapt 와의 차이, 대조군 4종, 2단계 사전 기준, 기제 측정. 미등록(user 결정 대기). 조사 보고 3건 = 2026-12-10-cross-sensor-exchange-research/ |
