@@ -120,3 +120,81 @@ in a single pass.
 - EMA teacher DELIVER: public-benchmark NM, val RMM (tab:robust and the ablation table).
 - Full test prediction dumps of the reported model (per-condition table, qualitative figures, fig:hires predictions).
 - DINOv3-B rows (12-08).
+
+---
+
+# 9. Reframing as a controlled empirical study (user decision 2026-12-10, paper session)
+
+This section supersedes Sections 0, 3, 4 (teacher paragraph) and 5 above where they conflict.
+
+## 9.0 Decisions
+- user 2026-12-10: "센서융합에서 중요한 건 학습 입력의 다양성이며 이를 휴리스틱한 센서 결여로도 증강시킬 수 있다 … 로 주장하는
+  페이퍼로 바꿔야" → the paper becomes a controlled empirical study plus a strong baseline model.
+- user 2026-12-10: the four contributions of 9.3 are confirmed ("응 그렇게 진행해주고"); "three-run mean" may be stated in the
+  main text as the single exception to the no-seed-count rule (empirical-study framing, IEEE Access criterion "supported by
+  the data").
+- user 2026-12-10: wait for the model-structure proposal of the method session before submission. The model description
+  (Section III) and every table row of "ours" stay open until that proposal is judged.
+- Reported training = single pass without a teacher. EMA teacher, input-matched teacher, two-pass variants = rows of the
+  comparison, not parts of the model.
+- Not claimed as ours: the frozen VFM + LoRA platform, the high-resolution path (adopted from ViT-Adapter / the DINOv3
+  adapter and fed with all sensors; hires_adapter.py), the EMA teacher, the severity curriculum, sensor dropout itself.
+- IEEE Access fit (official pages fetched 2026-12-10 by a subagent; quotes are summariser output, re-check before citing):
+  reviewer guideline "not necessarily expected to have a high level of novelty, but ... distinct from previous
+  publications and technically sound"; peer-review page "must present a clear advance over the state-of-the-art"
+  (context to verify). Article type: Research Article.
+
+## 9.1 Title candidates (collision search not done)
+A. What Makes Multi-Sensor Segmentation Robust to Sensor Failure? A Controlled Study on Frozen Foundation Backbones
+B. Training Inputs, Not Architectures: A Controlled Study of Sensor-Failure Robustness in Multi-Sensor Semantic Segmentation
+C. Simple Sensor Corruption Training Is Enough: Revisiting Robust Multi-Sensor Semantic Segmentation with Frozen Foundation Models
+
+## 9.2 Abstract skeleton ([..] = value still to be measured or to be re-read from the raw file)
+Multi-sensor semantic segmentation combines a camera with depth, event, and laser range sensors, yet the most accurate
+fusion models lose much of their accuracy when a sensor fails. Methods for missing sensors add teachers, distillation
+losses, or prediction modules, and are evaluated under protocols that differ from those of the accurate models. We ask
+what a fusion model needs in order to stay accurate under sensor failure, and answer with a controlled study on three
+benchmarks. On one model built from a frozen vision foundation backbone and known components, we vary only the training
+input and the training scheme. Training on inputs in which sensors are switched off or corrupted, without marking them,
+in a single pass raises the score averaged over missing-sensor subsets by [9.9] points on DELIVER and removes most of
+the dependence on the dominant sensor; the same change raises the missing-sensor average of two published fusion models
+from [31.5] to [45.5] and to [46.5]. Six teacher-based and two-pass variants do not improve on this single pass
+consistently. The resulting model reaches [58.86] test mIoU on DELIVER (three-run mean), against 56.7 for the best
+published four-sensor model, and [..] under a public missing- and noisy-sensor protocol. We also report where this
+training costs accuracy with all sensors and how the model compares at equal backbone size.
+
+## 9.3 Contributions (confirmed 2026-12-10)
+1. A controlled answer to where the fragility of accurate fusion models comes from: in three architectures (DGFusion,
+   CAFuser, ours) and on three benchmarks, it follows the training input rather than the fusion design.
+2. The finding that simple training is enough: one pass over inputs with unmarked switched-off or corrupted sensors is
+   compared, under identical conditions, with six teacher-based and two-pass variants, none of which improves on it
+   consistently.
+3. A strong baseline model assembled from known components on a frozen foundation backbone, with results on DELIVER,
+   MUSES, and MCubeS under the standard and the public robustness protocols, including the comparison at equal backbone
+   size.
+4. Measurements that guide practice: the effect of corruption training on accuracy with all sensors differs between
+   benchmarks, and sparse sensors add little once RGB and depth are present; code and checkpoints are released.
+
+## 9.4 Introduction skeleton (paragraph functions)
+P1 Task and why sensors fail differently (keep the current opening).
+P2 Two lines of work that rarely meet: accurate fusion models (CMNeXt, CAFuser, DGFusion) and missing-sensor methods
+   (MAGIC, AnySeg, RMMSS, FPT, FuseAdapt); the first collapse under failure (DGFusion 7.5 with RGB alone), the second
+   add teachers / predictors and assume the set of working sensors is known.
+P3 The question: what does a fusion model need to survive a failure that is not announced? Is it the fusion design,
+   a teacher, or the training input?
+P4 The study: one model, known components, frozen foundation backbone; vary training input and scheme only; three
+   benchmarks; standard and public robustness protocols; two published fusion models re-trained the same way.
+P5 Findings in order of the contributions (numbers from 9.2).
+P6 Contributions list (9.3).
+
+## 9.5 Evidence map (what each claim rests on, and what is still open)
+| claim | measurement | status |
+|---|---|---|
+| fragility follows the training input | val EMM 48.42 -> 58.30 (two runs; eval configs differ, see discussion note 20261208-025027); depth removed -21.87 -> -6.29; RGB only 40.75 -> 62.70 | to be re-measured with one config |
+| same in other architectures | DGFusion 31.53 -> 45.52, CAFuser -> 46.50 (test EMM; baselines trained at full severity, ISSUE-041) | measured; CAFuser reproduction EMM missing |
+| removal alone vs removal + corruption | DRN-261207-02, three runs | trained 12-10, evaluation running |
+| teacher / two-pass variants add nothing | DELIVER: EMA -0.08 / +0.20, input-matched -0.94 / -0.95, two-pass + frozen teacher -1.12 / -1.09, symmetric two-pass -0.98 (clean, 2 runs); MUSES, MCubeS EMA below or equal | measured |
+| baseline accuracy | DELIVER test 58.86 (3 runs), MUSES test 80.20 (one run), MCubeS 57.92 (2 runs) | measured |
+| public robustness protocol (DELIVER val) | single pass, benchmark kit | measured on levine for two runs, not yet read by this session; third run open |
+| equal backbone size | DINOv3-B: MUSES 77.73 vs FuseAdapt 80.16, MCubeS 54.38 vs 57.62; DELIVER evaluated, value not yet read | reported as is |
+| accuracy cost | DELIVER test +1.43, DELIVER val -1.03, MCubeS -1.43 (vs no corruption training) | measured |
