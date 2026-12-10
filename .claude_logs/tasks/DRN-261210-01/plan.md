@@ -42,8 +42,20 @@
 
 ## 4. 선행 연구에서의 위치
 
-- 조사 진행 중(2026-12-10 시작). 결과가 오면 이 절을 채운다.
-- 조사 전에는 새 기법이라고 쓰지 않는다. 여러 modality 의 특징 맵에서 한 쿼리가 샘플링하는 구조는 3D 검출 쪽에 선행이 있을 가능성이 크다(미확인).
+조사 결과(2026-12-10, 문헌 조사 에이전트. 논문 페이지를 열어 확인했다고 보고했으나 이 세션이 원문과 대조하지는 않았다. 수식·수치를 인용하기 전에 PDF 원문으로 대조할 것).
+
+- **tap(센서를 레벨로 읽는 deformable attention)은 이미 있는 연산이다.** 새 기법이라고 쓸 수 없다.
+  - CRN(Kim 외, ICCV 2023, arXiv 2304.00670): 밀집 BEV 쿼리가 카메라·레이더 BEV 맵 각각에서 샘플링하고 가중치를 (modality × 샘플 점)으로 정규화한다. 연산이 사실상 같다. BEV 평면, 센서 2개.
+  - DAMSDet(Guo 외, ECCV 2024, arXiv 2403.00326): 가시광·적외선 맵에서 modality 별 오프셋으로 샘플링하고 (modality × level × 점)으로 정규화한다. 검출의 객체 쿼리.
+  - MetaBEV(Ge 외, ICCV 2023, arXiv 2304.09801), MS-DETR(arXiv 2302.00290)도 같은 계열이다. FUTR3D(arXiv 2203.10642)는 센서별 샘플링 뒤 연결과 MLP 로 합치고 센서 축 정규화가 없어 구분된다.
+- **stem(위치별 센서 축 softmax 가중 합)도 이미 있는 연산이다.** SA-Gate(Chen 외, ECCV 2020, arXiv 2007.09183)의 aggregation 과 ASFF(arXiv 1911.09516)가 같은 형태다. CMNeXt 의 Self-Query Hub 는 위치별 hard 선택이다.
+- **ViT-Adapter 를 여러 센서로 확장한 연구**(Multimodal SAM-adapter arXiv 2509.10408, HAPNet arXiv 2404.03527, HFIT arXiv 2502.06219, UniRGB-IR arXiv 2404.17360)는 모두 ViT 에 한 입력(주로 RGB)만 넣고 다른 센서는 conv prior 쪽에서 미리 합친다. 센서마다 동결 백본을 통과시키고 extractor 가 센서별 특징을 따로 읽는 구성은 찾지 못했다(검색이 망라적이지는 않다).
+- **결측 표시 없이 학습했을 때 가중치가 고장난 센서에서 실제로 빠지는지**를 밀집 분할에서 정량으로 보인 선행은 찾지 못했다. 가까운 것은 GIF(Kim 외, ACCV 2018, arXiv 1807.06233: 무작위 손상으로 학습하면 빈 RGB 의 게이트가 0 근처로 감), MoME(CVPR 2025, 배정기를 고장 레이블로 지도 학습), DAMSDet(정성 그림)이다.
+
+쓸 수 있는 표현의 수위:
+- "CRN·DAMSDet 식의 multi-modal deformable cross-attention 을 ViT-Adapter 식 extractor 에 가져와, 동결 백본의 센서별 특징을 레벨로 읽는다." "SA-Gate·ASFF 식의 위치별 softmax 선택을 센서 축에 적용한다."
+- 조합(동결 백본을 센서마다 통과 + 주입 없는 고해상 경로 + 센서를 레벨로)은 "to our knowledge"를 붙여 쓸 수 있어 보이나 확신은 중간이다.
+- 논문의 틀(새 기법 주장 없음, user 12-10)과 맞는다. 이 항목이 채택돼도 "채택한 부품"으로 적는다. 고유하게 보일 수 있는 것은 기제 측정(3절의 기제 확인)이다.
 
 ## 5. 실행
 
