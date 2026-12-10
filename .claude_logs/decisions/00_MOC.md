@@ -44,4 +44,4 @@
 
 | [2026-10-28-hires-routed-lora-plan.md](2026-10-28-hires-routed-lora-plan.md) | 고해상 신호 구동 토큰 적응 LoRA 실험 계획(프로브 → 구현 → 1시드 → 3시드, 게이트 사전등록; P56-C 재검) — PRB-DRN-261020-01 |
 
-| [2026-12-10-cross-sensor-exchange-proposal.md](2026-12-10-cross-sensor-exchange-proposal.md) | 후보 나 제안서(개정 3) — 제안 두 가지: 통지 없는 센서 간 공유 방법(받는 토큰 + 주는 토큰으로 무게 결정, 마스크 없음)과 멀티모달 VFM 어댑터(변형 합성곱 병목, 어디를 볼지는 센서 공유 · 값은 전용, 초안). 비교 대상 = FuseAdapt 식 교환. 단계별 사전 기준, 기제 측정. 미등록(user 결정 대기). 조사 보고 3건 = 2026-12-10-cross-sensor-exchange-research/ |
+| [2026-12-10-cross-sensor-exchange-proposal.md](2026-12-10-cross-sensor-exchange-proposal.md) | 후보 나 제안서(개정 4) — 구조 공유 어댑터: 센서끼리 값이 아니라 볼 자리(변형 합성곱의 오프셋)를 공유, 값은 센서 전용, 백본 안 값 교환 없음. 선행 조사 판정(원리는 기존에 있고 구성만 좁게 새롭다, 최근접 = MGSnet · GeoDINO · DKN), 기존 방법의 어댑터 자리 표, 비교 팔(P = 센서별 오프셋, F = FuseAdapt 식 값 교환), 사전 기준, 누출 측정. 미등록(user 결정 대기). 조사 보고 3건 = 2026-12-10-cross-sensor-exchange-research/ |
