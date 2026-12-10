@@ -183,6 +183,22 @@ def make_toggles(core):
     if (getattr(core, 'p43', None) is not None
             and str(getattr(core, 'p43_sem_source', 'pixel')) != 'pixel'):
         attr_toggle('p43_m2f_off', 'p43_m2f_off', True)
+    # [SGA] 구조 안내 어댑터 off: 인코더에서 어댑터를 떼고(hook 이 블록 출력을 그대로
+    # 통과시킨다) 모델의 stem 안내 준비도 함께 끈다. 둘 중 하나만 끄면 안내 없이
+    # 어댑터가 불리거나 쓰지 않는 stem 을 한 번 더 돈다. 어댑터가 예측에 실제로
+    # 기여하는지(미배선·no-op 조기 검출) 보는 토글이며 어댑터가 붙은 모델에만 등록된다.
+    _enc = getattr(core, 'encoder', None)
+    if _enc is not None and getattr(_enc, 'sga', None) is not None:
+        def _sga_off():
+            saved = (_enc.sga, core._sga_on)
+            _enc.sga = None
+            core._sga_on = False
+
+            def restore():
+                _enc.sga = saved[0]
+                core._sga_on = saved[1]
+            return restore
+        T['sga_off'] = _sga_off
     return T
 
 

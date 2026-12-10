@@ -32,6 +32,7 @@ from .cmlc import CrossModalLoRACoupling
 from .classtoken import ClassTokenLiteHead
 from .detail_branch import DetailStem
 from .hires_adapter import HiResAdapter
+from .sga import StructureGuidedAdapter
 from .encoder import FrozenViTEncoder, SimpleFPN, LayerNorm2d
 from .fusion import ReliabilityGatedFusion, XAttnTrunk, MeanFusionTrunk
 from .m2f_head import MaskQueryLiteHead
@@ -318,6 +319,14 @@ class ReliaDINO(nn.Module):
                  hires_extra_extractors: int = 2,
                  hires_modals: Optional[Sequence[str]] = None,
                  hires_sensor_select: str = 'none',
+                 # [SGA] 구조 안내 어댑터 (default OFF → 아래 블록이 모듈/RNG/버퍼를 전혀
+                 # 건드리지 않아 forward·state_dict 가 baseline 과 byte-동일). sga.py 참조.
+                 sga_enable: bool = False,
+                 sga_guide: str = 'side',
+                 sga_pass: str = 'offsets',
+                 sga_placement: str = 'inblock',
+                 sga_dim: int = 32,
+                 sga_struct_dim: int = 128,
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
                  # 층을 만들지 않아 forward·state_dict 가 QAF 미도입본과 byte-동일).
                  qaf_enable: bool = False,
@@ -1101,6 +1110,61 @@ class ReliaDINO(nn.Module):
                 modal_names=self.modalities, modals=hires_modals,
                 sensor_select=hires_sensor_select)
 
+        # ── [SGA] 구조 안내 어댑터 (default OFF) ───────────────────────────────
+        # 탭 블록 4개(MODEL.TAPS.LAYERS)에서 센서 특징 지도에 병목 변형 합성곱 잔차를
+        # 더한다. "어디를 볼지(오프셋·변조)"는 고해상 stem 의 구조 특징에서 예측하고
+        # 모든 센서가 같은 안내를 쓴다(sga.py). off면 self.encoder.sga=None →
+        # 인코더 경로가 baseline 과 byte-동일. **가장 마지막에 생성**(HIRES 뒤 규약 —
+        # off 경로 init RNG 스트림 불변).
+        self._sga_on = False
+        self._sga_placement = 'inblock'
+        self._sga_uses_stem = False
+        self._sga_stem_prior = None       # per-forward stem levels(hires 재사용)
+        if sga_enable:
+            _guide = str(sga_guide).lower()
+            _pass = str(sga_pass).lower()
+            _place = str(sga_placement).lower()
+            if _guide not in ('side', 'self', 'side_private'):
+                raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 "
+                                 f"(got {sga_guide!r}).")
+            if _pass not in ('offsets', 'values'):
+                raise ValueError(f"[SGA] PASS 는 offsets|values 이어야 한다 (got {sga_pass!r}).")
+            if _place not in ('inblock', 'taps'):
+                raise ValueError(f"[SGA] PLACEMENT 는 inblock|taps 이어야 한다 "
+                                 f"(got {sga_placement!r}).")
+            if _pass == 'values' and _guide != 'side':
+                raise ValueError("[SGA] PASS: values 는 GUIDE: side 만 허용한다.")
+            n_taps = len(self.encoder.tap_layers)
+            if n_taps != 4:
+                raise ValueError(
+                    "[SGA] MODEL.SGA.ENABLE=true 는 탭 4개(MODEL.TAPS.ENABLE=true 와 "
+                    f"LAYERS 4개, 예: [6,12,18,24])를 요구한다 (n_taps={n_taps}).")
+            if self.cmlc_enable:
+                raise ValueError(
+                    "[SGA] MODEL.SGA.ENABLE 은 MODEL.CMLC.ENABLE(forward_coupled 경로)과 "
+                    "함께 쓸 수 없다 — CMLC 는 모달을 배치로 합쳐 블록 hook 이 센서 "
+                    "순서로 발화하지 않아 센서별 안내를 만들 수 없다.")
+            # stem 을 쓰는 모드(side, side_private, values)는 HIRES_ADAPTER 가 켜져 있어야
+            # 한다(stem = hires.spm). self + offsets 만 stem 없이 돈다.
+            _needs_hires = not (_guide == 'self' and _pass == 'offsets')
+            if _needs_hires and self.hires is None:
+                raise ValueError(
+                    "[SGA] GUIDE=side|side_private 또는 PASS=values 는 "
+                    "MODEL.HIRES_ADAPTER.ENABLE=true 를 요구한다(stem = hires.spm). "
+                    "GUIDE=self, PASS=offsets 만 stem 없이 쓸 수 있다.")
+            _modal_idx = (self.hires.modal_indices if self.hires is not None
+                          else tuple(range(self.num_modalities)))
+            _hdim = self.hires.dim if self.hires is not None else 0
+            sga = StructureGuidedAdapter(
+                num_modalities=self.num_modalities, embed_dim=dim,
+                bottleneck_dim=int(sga_dim), struct_dim=int(sga_struct_dim),
+                guide=_guide, pass_mode=_pass, hires_dim=_hdim,
+                modal_indices=_modal_idx)
+            self.encoder.set_sga(sga, _place)
+            self._sga_on = True
+            self._sga_placement = _place
+            self._sga_uses_stem = (_guide != 'self')
+
         # [E-LORA] 학습가능 파라미터 수 보고(plan.md "파라미터 수 보고"). LoRA 항은
         # qkv 래퍼 안의 어댑터 텐서(.base 제외)만 센다. rank0 에서 한 줄만 출력한다.
         _rank0 = (not torch.distributed.is_initialized()
@@ -1125,6 +1189,12 @@ class ReliaDINO(nn.Module):
                   f"n_heads={hires_n_heads} n_points={hires_n_points} "
                   f"extra_extractors={hires_extra_extractors} "
                   f"sensor_select={self.hires.sensor_select} params={_hp:,}", flush=True)
+        if _rank0 and self._sga_on:
+            _sga = self.encoder.sga
+            _sp = sum(p.numel() for p in _sga.parameters())
+            print(f"[SGA] guide={_sga.guide} pass={_sga.pass_mode} "
+                  f"placement={self._sga_placement} dim={_sga.dim} "
+                  f"struct_dim={_sga.struct_dim} params={_sp:,}", flush=True)
         if _rank0:
             n_lora = sum(p.numel() for n, p in self.named_parameters()
                          if p.requires_grad and '.attn.qkv.' in n and '.base.' not in n)
@@ -1257,13 +1327,28 @@ class ReliaDINO(nn.Module):
         # key/value 로 쓴다). p43_lateral_off 은 P43 lateral 전용 ablation 이므로
         # 어댑터 수집에는 영향을 주지 않는다.
         self._hires_taps = None
+        self._sga_stem_prior = None
         collect = (((self.p43_lateral is not None
                      or self.taps_proj_permodal is not None)
                     and not self.p43_lateral_off)
-                   or self.hires is not None)
+                   or self.hires is not None
+                   # [SGA] taps 배치는 last_taps 사본에 적용하므로 수집이 필요하다
+                   # (inblock 은 hook 이 블록 출력을 직접 고쳐 수집과 무관).
+                   or (self._sga_on and self._sga_placement == 'taps'))
         self.encoder.collect_taps = collect     # don't pay for taps we discard
         _permodal = (self.taps_mode == 'per_modal'
                      and self.taps_proj_permodal is not None)
+        # [SGA] stem 안내 준비(순차 forward 경로 전용 — CMLC 와는 init 에서 배타).
+        # stem 을 쓰는 모드(side, side_private, values)는 센서 루프 **전에** stem 을 한 번
+        # 돌려 levels(hires 재사용)와 센서별 레벨 투영(안내용)을 얻는다. self 모드는 stem
+        # 없이 돌아 guidance 의 pj 가 None 이다. set_sga_guidance 가 hook 에 심는다.
+        if self._sga_on:
+            if self._sga_uses_stem:
+                levels, per_level_pj = self.hires.spm.forward_with_per_sensor(x)
+                self._sga_stem_prior = levels
+                self.encoder.set_sga_guidance({'pj': per_level_pj, 'cache': {}})
+            else:
+                self.encoder.set_sga_guidance({'pj': None, 'cache': {}})
         if self.cmlc_enable and self.cmlc is not None:
             # CMLC 는 per_modal 과 공존 불가(init 에서 거부) → 여기선 mean 만 온다.
             stack = torch.stack(list(x), dim=0)          # (M, B, C, H, W)
@@ -1310,6 +1395,10 @@ class ReliaDINO(nn.Module):
             self._p43_taps = acc                      # 투영·합산 완료(fpn_dim)
         else:
             self._p43_taps = [t / float(self.num_modalities) for t in acc]
+        if self._sga_on:
+            # [SGA] 안내는 센서 루프 동안만 유효 — 루프 뒤 해제(stem prior 는 hires 호출용
+            # 으로 forward 까지 유지). 순차 forward 오염 방지.
+            self.encoder.set_sga_guidance(None)
         return feats
 
     def _p43_lambda_now(self) -> float:
@@ -1784,7 +1873,7 @@ class ReliaDINO(nn.Module):
         # [HIRES_ADAPTER] 백본과 같은 전처리 입력(마스킹/드롭 반영 후 x)으로 SPM 을 돌리고
         # _encode_all 에서 모은 탭(self._hires_taps)으로 어댑터 출력을 1회 계산·캐시한다.
         # _decode 두 번(CEFR two-pass)에서 재사용, off면 None → _apply_hires_adapter no-op.
-        self._hires_feats = (self.hires(x, self._hires_taps)
+        self._hires_feats = (self.hires(x, self._hires_taps, prior=self._sga_stem_prior)
                              if self.hires is not None else None)
         # [BOUNDARY_REFINE/R1] 백본과 같은 전처리 입력(마스킹/드롭 반영 후 x)의 depth
         # 모달을 에지원으로 캐시한다. _decode 두 번(CEFR two-pass)에서 재사용, off면 None.
@@ -2298,7 +2387,8 @@ class ReliaDINO(nn.Module):
                               if self.detail is not None else None)
         # [HIRES_ADAPTER] det pyramid 도 seg 와 동일한 고해상 잔차를 받도록 캐시(_encode_all
         # 이 _hires_taps 를 채운 뒤 입력에서 SPM 을 돌려 어댑터 출력을 계산).
-        self._hires_feats = (self.hires(list(batched_input), self._hires_taps)
+        self._hires_feats = (self.hires(list(batched_input), self._hires_taps,
+                                         prior=self._sga_stem_prior)
                              if self.hires is not None else None)
         # [BOUNDARY_REFINE/R1] det pyramid 도 seg 와 동일한 에지 정제를 받도록 캐시.
         self._brefine_depth = (batched_input[self._depth_idx]
@@ -2359,7 +2449,8 @@ class ReliaDINO(nn.Module):
         self._detail_feats = (self.detail(list(batched_input))
                               if self.detail is not None else None)
         # [HIRES_ADAPTER] feat_s4(내부 _decode)가 seg 와 같은 고해상 잔차를 받도록 캐시.
-        self._hires_feats = (self.hires(list(batched_input), self._hires_taps)
+        self._hires_feats = (self.hires(list(batched_input), self._hires_taps,
+                                         prior=self._sga_stem_prior)
                              if self.hires is not None else None)
         # [BOUNDARY_REFINE/R1] feat_s4(내부 _decode)가 seg 와 같은 에지 정제를 받도록 캐시.
         self._brefine_depth = (batched_input[self._depth_idx]
@@ -2411,6 +2502,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
     detail = mc.get('DETAIL_BRANCH', {}) or {}                  # [DETAIL] 고해상도 세부 가지
     brefine = mc.get('BOUNDARY_REFINE', {}) or {}               # [R1] depth 에지-prior FPN 정제
     hires = mc.get('HIRES_ADAPTER', {}) or {}                   # [HIRES] 고해상 경로
+    sga = mc.get('SGA', {}) or {}                               # [SGA] 구조 안내 어댑터
     qaf = mc.get('QAF', {}) or {}                               # [P54-QAF] 품질 인지 융합
     p55 = mc.get('P55', {}) or {}                               # [P55] 무감독 다중블록 모달 게이트
     p44 = mc.get('P44', {}) or {}                      # [P44-BMR]
@@ -2670,6 +2762,13 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         hires_extra_extractors=hires.get('EXTRA_EXTRACTORS', 2),
         hires_modals=hires.get('MODALS', None),
         hires_sensor_select=hires.get('SENSOR_SELECT', 'none'),
+        # [SGA] 구조 안내 어댑터 (기본 OFF → 키 없으면 byte-동일)
+        sga_enable=sga.get('ENABLE', False),
+        sga_guide=sga.get('GUIDE', 'side'),
+        sga_pass=sga.get('PASS', 'offsets'),
+        sga_placement=sga.get('PLACEMENT', 'inblock'),
+        sga_dim=sga.get('DIM', 32),
+        sga_struct_dim=sga.get('STRUCT_DIM', 128),
         # [P54-QAF] 품질 인지 융합 (기본 OFF → 키 없으면 byte-동일)
         qaf_enable=qaf.get('ENABLE', False),
         qaf_mask_modals=qaf.get('MASK_MODALS', ['depth', 'lidar']),
