@@ -1,4 +1,6 @@
 \section{Experiments}\label{sec:exp}
+\todo{This section still reports the previous model (two-pass training with a frozen teacher, no Structure-Guided Adapter). Every row and sentence about our model is to be replaced by the proposed model once its results exist; the ablation is to be rebuilt around the adapter arms (no adapter, side-branch guidance, self guidance, value injection).}
+
 \subsection{Benchmarks and Evaluation Protocol}\label{sec:sensors}
 We evaluate on three public benchmarks that cover synthetic and real sensor suites (split sizes in Table~\ref{S-tab:benchmarks} of the supplementary material).
 DELIVER~\cite{cmnext2023} is a synthetic driving benchmark with RGB, depth, event, and LiDAR inputs and 25 classes. Its scenes span five weather and lighting conditions (sun, cloud, rain, fog, and night) and five sensor-failure cases (motion blur, over- and under-exposure, LiDAR jitter, and low-resolution events). In the per-condition analysis we treat under-exposure (``low exposure'') as a sixth condition, because it darkens the RGB image of whole scenes. Because every scene is rendered, the depth input is complete and noise-free, which turns out to matter for how fusion models learn (Section~\ref{sec:analysis}).
