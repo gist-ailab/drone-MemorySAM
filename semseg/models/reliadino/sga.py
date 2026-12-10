@@ -1,0 +1,275 @@
+"""[SGA] 구조 안내 어댑터 — ReliaDINO 백본 특징 지도에 붙는 병목 변형 합성곱.
+
+진단·설계: decisions 후보 "나"(구조 안내 어댑터). 각 센서는 동결 ViT 를 따로 통과하고
+센서별 LoRA 만 다르다. 이 모듈은 탭 블록(MODEL.TAPS.LAYERS 4개)에서 각 센서의 특징 지도
+X 에 작은 병목 변형 합성곱을 잔차로 더한다. 핵심은 "어디를 볼지(오프셋·변조)"를 자기
+특징이 아니라 고해상 stem 의 구조 특징에서 예측하고, 모든 센서가 같은 안내를 쓴다는 것이다.
+각 센서는 그 자리에서 자기 특징만 모아 자기 특징 지도에 더한다. stem 에서 백본 쪽으로는
+좌표와 변조 값만 넘어간다. 추론 때 결측 센서를 알려 주는 입력은 넣지 않는다.
+
+off(기본, MODEL.SGA.ENABLE=false): build_reliadino 가 이 모듈을 아예 만들지 않으므로
+forward·state_dict 가 기존과 byte-동일하다(off 계약).
+
+초기화(켠 직후 off 등가 보장):
+  · U(센서 전용 up 투영) weight·bias = 0 → 잔차 0 → 출력이 off 와 같다.
+  · P(오프셋·변조 예측 conv) weight·bias = 0 → 초기 offset=0, mask=1 → deform_conv2d 가
+    커널 W 의 보통 3×3 conv 와 같다.
+  · alpha(지점별 학습 스칼라) 초기값 1.0. W·D·접기 conv 는 기본 초기화.
+모드에 따라 쓰지 않는 파라미터는 만들지 않는다(DDP unused-parameter 방지).
+"""
+from __future__ import annotations
+
+import math
+from typing import Dict, List, Optional, Sequence
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torchvision.ops import deform_conv2d
+
+from .detail_branch import _norm2d
+from .encoder import LayerNorm2d
+
+
+class _StructureFold(nn.Module):
+    """고해상 stem 의 레벨 투영 특징(c1 s4, c2 s8, c3 s16; dim=HIRES_ADAPTER.DIM)을
+    stride-16 격자의 구조 특징 S(B, STRUCT_DIM, h, w)로 접는다. c4 는 쓰지 않는다.
+
+    레벨마다 1×1 conv 로 채널을 줄인 뒤(c1→16, c2→32, c3→64) pixel_unshuffle(c1 은 4,
+    c2 는 2, c3 은 1)로 stride-16 격자에 맞추고, 각각 1×1 conv 로 STRUCT_DIM 으로 올려
+    더한 뒤 정규화한다. `use_sel` 이면 레벨마다 센서 공유 1×1 conv(dim→1, 0 초기화)로
+    점수를 내어 센서 축 softmax 가중합 `mix = n·Σ_m w_m·pj_m` 을 만든다(0 초기화라 처음엔
+    단순 합과 같다). side_private 는 섞지 않고 센서 자신의 pj 만 접는다(use_sel=False)."""
+
+    _REDUCE = (16, 32, 64)     # 레벨별 축소 채널(c1, c2, c3)
+    _FACTOR = (4, 2, 1)        # pixel_unshuffle 계수(c1 은 s4→s16, c2 는 s8→s16, c3 은 동일)
+
+    def __init__(self, hires_dim: int, struct_dim: int, n_sensors: int,
+                 use_sel: bool, norm: str = 'gn'):
+        super().__init__()
+        self.n_sensors = int(n_sensors)
+        self.reduce = nn.ModuleList(
+            nn.Conv2d(hires_dim, self._REDUCE[k], 1) for k in range(3))
+        self.up = nn.ModuleList(
+            nn.Conv2d(self._REDUCE[k] * self._FACTOR[k] * self._FACTOR[k], struct_dim, 1)
+            for k in range(3))
+        self.struct_norm = _norm2d(norm, struct_dim)
+        if use_sel:
+            # 센서 공유 레벨별 선택 conv. weight 0 초기화 → 초기 가중치 균등(단순 합).
+            # bias 는 두지 않는다: 센서 공유 conv 의 bias 는 모든 센서의 점수에 같은 값을
+            # 더해 센서 축 softmax 에서 상쇄되므로 gradient 가 항상 0 인 죽은 파라미터다.
+            self.sel = nn.ModuleList(nn.Conv2d(hires_dim, 1, 1, bias=False) for _ in range(3))
+            for conv in self.sel:
+                nn.init.constant_(conv.weight.data, 0.0)
+        else:
+            self.sel = None
+
+    def mix_levels(self, per_level_pj: List[List[torch.Tensor]]
+                   ) -> (List[torch.Tensor], Optional[List[torch.Tensor]]):
+        """센서별 레벨 투영(레벨 3개 × 센서 n개)을 센서 축으로 섞는다.
+
+        반환: (mixed[3], sel_weights|None). sel_weights 는 평가 때만(학습은 None),
+        레벨별 (B, n, Hk, Wk) 센서 가중치. use_sel=False(side_private)에서는 호출하지
+        않는다(모델이 센서 하나의 pj 만 넘긴다)."""
+        n = self.n_sensors
+        mixed, sel_weights = [], []
+        for k in range(3):
+            pjs = per_level_pj[k]                                   # n × (B, dim, Hk, Wk)
+            scores = torch.stack([self.sel[k](p) for p in pjs], 0)  # (n, B, 1, Hk, Wk)
+            w = F.softmax(scores, dim=0)                            # 센서 축 softmax
+            mix = pjs[0].new_zeros(pjs[0].shape)
+            for j in range(n):
+                mix = mix + w[j] * pjs[j]
+            mixed.append(float(n) * mix)
+            if not self.training:
+                sel_weights.append(w.squeeze(2).permute(1, 0, 2, 3).detach())  # (B,n,Hk,Wk)
+        return mixed, (sel_weights if not self.training else None)
+
+    def forward(self, levels3: List[torch.Tensor], target_hw) -> torch.Tensor:
+        """levels3: 접을 레벨 3개(c1,c2,c3), 각 (B, dim, Hk, Wk). target_hw: 토큰 격자 (h,w)."""
+        th, tw = int(target_hw[0]), int(target_hw[1])
+        acc, ref_hw = None, None
+        for k in range(3):
+            t = self.reduce[k](levels3[k])
+            r = self._FACTOR[k]
+            if r > 1:
+                H, W = int(t.shape[-2]), int(t.shape[-1])
+                Hc, Wc = (H // r) * r, (W // r) * r
+                # 입력이 16 의 배수가 아니면 pixel_unshuffle 계수로 나눠떨어지도록
+                # 오른쪽·아래를 crop 한다. 버려지는 경계 몇 px 는 구조 안내(좌표·변조)
+                # 에만 쓰여 분할 정합에 미치는 영향이 작다.
+                if (Hc, Wc) != (H, W):
+                    t = t[..., :Hc, :Wc]
+                t = F.pixel_unshuffle(t, r)
+            t = self.up[k](t)
+            if ref_hw is None:
+                ref_hw = t.shape[-2:]
+            elif t.shape[-2:] != ref_hw:
+                t = F.interpolate(t, size=ref_hw, mode='bilinear', align_corners=False)
+            acc = t if acc is None else acc + t
+        acc = self.struct_norm(acc)
+        if acc.shape[-2:] != (th, tw):   # patch14 등 토큰 격자와 크기가 다르면 맞춘다
+            acc = F.interpolate(acc, size=(th, tw), mode='bilinear', align_corners=False)
+        return acc
+
+
+class StructureGuidedAdapter(nn.Module):
+    """탭 블록 4개에서 센서 특징 지도에 병목 변형 합성곱 잔차를 더하는 어댑터.
+
+    `apply(X, modality_idx, k, guidance)` — X(B,C,h,w) 패치 토큰 맵, k 는 적용 지점(0~3),
+    modality_idx 는 센서 인덱스, guidance 는 모델이 센서 루프 전에 심은 stem 안내다.
+
+    GUIDE(오프셋의 출처 G):
+      · side         : 고해상 stem 센서별 투영을 위치별로 섞은 구조 특징 S(모든 센서 공유).
+      · side_private : 센서 자신의 stem 투영만으로 만든 S_s(섞지 않음).
+      · self         : 자기 병목 특징 B_s(stem 미사용).
+    PASS:
+      · offsets : B_s=D[s][k](LN(X)) → om=P[k](G) → deform_conv2d(B_s, offset, W[k], mask).
+      · values  : Y=conv3x3[k](Gv[k](S))(곁가지 값 주입, 대조군; GUIDE=side 만 허용).
+    두 경우 모두 X ← X + alpha[k]·U[s][k](GELU(LN2d(Y))), U·P 0 초기화."""
+
+    def __init__(self, num_modalities: int, embed_dim: int, bottleneck_dim: int,
+                 struct_dim: int, guide: str, pass_mode: str,
+                 hires_dim: int = 0, modal_indices: Optional[Sequence[int]] = None,
+                 norm: str = 'gn'):
+        super().__init__()
+        self.num_modalities = int(num_modalities)
+        self.embed_dim = int(embed_dim)          # C
+        self.dim = int(bottleneck_dim)           # d_b (병목 차원)
+        self.struct_dim = int(struct_dim)
+        self.guide = str(guide).lower()
+        self.pass_mode = str(pass_mode).lower()
+        if self.guide not in ('side', 'self', 'side_private'):
+            raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 (got {guide!r}).")
+        if self.pass_mode not in ('offsets', 'values'):
+            raise ValueError(f"[SGA] PASS 는 offsets|values 이어야 한다 (got {pass_mode!r}).")
+        if self.pass_mode == 'values' and self.guide != 'side':
+            raise ValueError("[SGA] PASS: values 는 GUIDE: side 만 허용한다.")
+        self.modal_indices = (tuple(range(self.num_modalities)) if modal_indices is None
+                              else tuple(int(i) for i in modal_indices))
+        self.uses_stem = (self.guide != 'self')
+        self.use_sel = (self.guide == 'side')   # values(guide=side 강제) 포함
+        if self.guide == 'side_private' and \
+                self.modal_indices != tuple(range(self.num_modalities)):
+            # side_private 는 센서마다 자기 pj 가 필요하다 — stem(hires modal) 이 전 센서를
+            # 덮지 않으면 적용 시 pj 가 없다. 조용한 실패 대신 막는다.
+            raise ValueError(
+                "[SGA] GUIDE: side_private 는 HIRES_ADAPTER.MODALS 가 전 센서를 덮어야 "
+                f"한다(modal_indices={self.modal_indices}, num_modalities={self.num_modalities}).")
+
+        C, DIM = self.embed_dim, self.dim
+        # 센서 전용 up 투영 U[s][k] — GELU(LN2d(Y)) 뒤 DIM→C, weight·bias 0(초기 잔차 0).
+        self.up = nn.ModuleList(
+            nn.ModuleList(self._make_up(DIM, C) for _ in range(4))
+            for _ in range(self.num_modalities))
+        # 지점별 학습 스칼라 alpha[k], 초기값 1.0.
+        self.alpha = nn.Parameter(torch.ones(4))
+
+        if self.pass_mode == 'offsets':
+            # 센서 전용 down 투영 D[s][k] = LN(X) → C→DIM.
+            self.down = nn.ModuleList(
+                nn.ModuleList(
+                    nn.Sequential(LayerNorm2d(C), nn.Conv2d(C, DIM, 1))
+                    for _ in range(4))
+                for _ in range(self.num_modalities))
+            # 오프셋·변조 예측 conv P[k] — 3×3, 출력 27(오프셋 18 + 변조 9), 0 초기화.
+            p_in = DIM if self.guide == 'self' else self.struct_dim
+            self.P = nn.ModuleList(nn.Conv2d(p_in, 27, 3, padding=1) for _ in range(4))
+            for conv in self.P:
+                nn.init.constant_(conv.weight.data, 0.0)
+                nn.init.constant_(conv.bias.data, 0.0)
+            # 센서 공유 변형 커널 W[k] — (DIM,DIM,3,3), 보통 conv 처럼 kaiming 초기화.
+            self.W = nn.ParameterList(
+                nn.Parameter(torch.empty(DIM, DIM, 3, 3)) for _ in range(4))
+            for w in self.W:
+                nn.init.kaiming_uniform_(w, a=math.sqrt(5))
+            self.Gv = None
+            self.conv3x3 = None
+        else:   # values — 곁가지 값 주입(대조군). D·P·W 는 만들지 않는다.
+            self.down = None
+            self.P = None
+            self.W = None
+            self.Gv = nn.ModuleList(nn.Conv2d(self.struct_dim, DIM, 1) for _ in range(4))
+            self.conv3x3 = nn.ModuleList(nn.Conv2d(DIM, DIM, 3, padding=1) for _ in range(4))
+
+        # 구조 특징 접기(side·side_private·values). self 모드는 만들지 않는다.
+        self.fold = (_StructureFold(hires_dim, self.struct_dim,
+                                    n_sensors=len(self.modal_indices),
+                                    use_sel=self.use_sel, norm=norm)
+                     if self.uses_stem else None)
+
+        # 분석용 stash(평가 모드에서만, grad 없이). set_guidance 가 매 forward 초기화한다.
+        self._last_sel: Optional[List[torch.Tensor]] = None
+        self._last_offset_absmean: Optional[List] = None
+
+    @staticmethod
+    def _make_up(dim_in: int, dim_out: int) -> nn.Module:
+        seq = nn.Sequential(LayerNorm2d(dim_in), nn.GELU(), nn.Conv2d(dim_in, dim_out, 1))
+        nn.init.constant_(seq[2].weight.data, 0.0)   # U zero-init → 초기 잔차 0(off 등가)
+        nn.init.constant_(seq[2].bias.data, 0.0)
+        return seq
+
+    def _reset_stash(self):
+        self._last_sel = None
+        self._last_offset_absmean = None
+
+    def _deform(self, inp: torch.Tensor, offset: torch.Tensor, weight: torch.Tensor,
+                mask: torch.Tensor) -> torch.Tensor:
+        """autocast 를 끄고 float32 로 deform_conv2d(bf16 미지원 대비). 결과는 원 dtype."""
+        dt = inp.dtype
+        with torch.autocast(device_type=inp.device.type, enabled=False):
+            out = deform_conv2d(inp.float(), offset.float(), weight.float(),
+                                bias=None, stride=(1, 1), padding=(1, 1),
+                                dilation=(1, 1), mask=mask.float())
+        return out.to(dt)
+
+    def _structure_side(self, guidance: Dict, target_hw) -> torch.Tensor:
+        """side: 센서 축 가중합 구조 특징 S(모든 센서 공유). guidance 에 캐시한다."""
+        cache = guidance['cache']
+        if 'S' in cache:
+            return cache['S']
+        per_level_pj = guidance['pj']                 # 레벨 4개 × 센서 n개
+        mixed, sel_weights = self.fold.mix_levels(per_level_pj[:3])
+        S = self.fold(mixed, target_hw)
+        if sel_weights is not None:                   # 평가 때만 stash
+            self._last_sel = sel_weights
+        cache['S'] = S
+        return S
+
+    def _structure_private(self, guidance: Dict, pos: int, target_hw) -> torch.Tensor:
+        """side_private: 센서 자신의 pj 만 접는다. 센서 위치별로 캐시한다."""
+        cache = guidance['cache'].setdefault('Spriv', {})
+        if pos in cache:
+            return cache[pos]
+        per_level_pj = guidance['pj']
+        mixed = [per_level_pj[k][pos] for k in range(3)]
+        S = self.fold(mixed, target_hw)
+        cache[pos] = S
+        return S
+
+    def apply(self, X: torch.Tensor, modality_idx: int, k: int,
+              guidance: Optional[Dict]) -> torch.Tensor:
+        """X(B,C,h,w) 패치 토큰 맵에 지점 k·센서 modality_idx 의 잔차를 더해 돌려준다."""
+        h, w = int(X.shape[-2]), int(X.shape[-1])
+        if self.pass_mode == 'offsets':
+            B_s = self.down[modality_idx][k](X)               # (B, DIM, h, w)
+            if self.guide == 'self':
+                G = B_s
+            elif self.guide == 'side':
+                G = self._structure_side(guidance, (h, w))
+            else:   # side_private
+                pos = self.modal_indices.index(modality_idx)
+                G = self._structure_private(guidance, pos, (h, w))
+            om = self.P[k](G)                                 # (B, 27, h, w)
+            offset = om[:, :18]
+            mask = 2.0 * torch.sigmoid(om[:, 18:])
+            Y = self._deform(B_s, offset, self.W[k], mask)    # (B, DIM, h, w)
+            if not self.training:                             # 분석용 stash(eval)
+                if self._last_offset_absmean is None:
+                    self._last_offset_absmean = [None, None, None, None]
+                self._last_offset_absmean[k] = float(offset.detach().abs().mean())
+        else:   # values — 곁가지 값 주입
+            S = self._structure_side(guidance, (h, w))
+            Y = self.conv3x3[k](self.Gv[k](S))                # (B, DIM, h, w)
+        upd = self.up[modality_idx][k](Y)                     # (B, C, h, w)
+        return X + self.alpha[k].to(upd.dtype) * upd

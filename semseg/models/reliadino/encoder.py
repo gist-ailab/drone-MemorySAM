@@ -603,6 +603,13 @@ class FrozenViTEncoder(nn.Module):
         self.last_taps: Optional[List[torch.Tensor]] = None
         self.collect_taps = True     # model flips this off when P43.LATERAL is ablated
         self._tap_buf: dict = {}
+        # [SGA] 구조 안내 어댑터(기본 None → 아래 경로가 지금과 완전히 같다). set_sga 가
+        # 모델에서 붙이고, set_sga_guidance 가 센서 루프마다 stem 안내를 심는다.
+        self.sga = None
+        self._sga_placement = 'inblock'
+        self._sga_guidance = None
+        self._sga_modality = 0        # forward 가 센서 인덱스를 심는다(hook 이 읽음)
+        self._cur_hw = None           # forward 가 토큰 격자 (h,w) 를 심는다
         n = len(self.backbone.blocks)
         if tap_layers:
             # [E1] 1-indexed 블록 번호를 resolve_taps 규약으로 해석: [1, n] clamp
@@ -623,8 +630,46 @@ class FrozenViTEncoder(nn.Module):
 
     def _tap_hook(self, slot: int):
         def hook(_module, _inp, out):
-            self._tap_buf[slot] = out[0] if isinstance(out, tuple) else out
+            t = out[0] if isinstance(out, tuple) else out
+            if self.sga is not None and self._sga_placement == 'inblock':
+                # [SGA] inblock: 블록 출력의 패치 토큰에 어댑터 잔차를 더해 **반환값으로**
+                # 블록 출력을 바꾼다(다음 블록이 고친 특징을 본다). _tap_buf 에는 고친
+                # 출력을 담는다. prefix(cls/register) 토큰은 건드리지 않는다.
+                t = self._sga_apply_map(t, slot)
+                self._tap_buf[slot] = t
+                return (t,) + tuple(out[1:]) if isinstance(out, tuple) else t
+            self._tap_buf[slot] = t
         return hook
+
+    def set_sga(self, module, placement: str = 'inblock') -> None:
+        """[SGA] 어댑터를 붙인다(모델이 호출). module 은 이 인코더의 서브모듈로 등록된다
+        (state_dict 키 encoder.sga.*). placement 는 inblock|taps."""
+        self.sga = module
+        self._sga_placement = str(placement).lower()
+
+    def set_sga_guidance(self, guidance) -> None:
+        """[SGA] 센서 루프 전후로 stem 안내(dict)를 심거나 해제(None)한다. 새 안내를 심을
+        때만 어댑터의 분석용 stash 를 초기화한다(해제할 때 지우면 forward 가 끝난 뒤
+        stash 를 읽을 수 없다)."""
+        self._sga_guidance = guidance
+        if self.sga is not None and guidance is not None:
+            self.sga._reset_stash()
+
+    def _sga_apply_map(self, t: torch.Tensor, slot: int) -> torch.Tensor:
+        """[SGA] 블록 출력 t((B,N,C) 또는 (B,h,w,C))의 패치 토큰에 어댑터를 적용하고 같은
+        레이아웃으로 되돌린다. _tap_hook·_to_map 이 다루는 두 레이아웃만 다룬다."""
+        if t.dim() == 4:                                  # NHWC 맵(dynamic_img_size)
+            X = t.permute(0, 3, 1, 2).contiguous()
+            X = self.sga.apply(X, self._sga_modality, slot, self._sga_guidance)
+            return X.permute(0, 2, 3, 1).contiguous()
+        h, w = self._cur_hw
+        n_pref = t.shape[1] - h * w                       # prefix(cls/reg) 토큰 수
+        pref, patch = t[:, :n_pref], t[:, n_pref:]
+        B, _, C = patch.shape
+        X = patch.transpose(1, 2).reshape(B, C, h, w)
+        X = self.sga.apply(X, self._sga_modality, slot, self._sga_guidance)
+        patch = X.flatten(2).transpose(1, 2)
+        return torch.cat([pref, patch], dim=1) if n_pref > 0 else patch
 
     def rebind_tap_hooks(self) -> None:
         """deepcopy 로 만든 사본에서 호출한다(EMA 교사 등).
@@ -717,6 +762,12 @@ class FrozenViTEncoder(nn.Module):
             print("[FrozenViTEncoder] 🔴 GRADIENT_CHECKPOINT=true 거부 → off "
                   "(ISSUE-027: stale active_modality가 LoRA grad 오염)")
             enable = False
+        if enable and getattr(self, 'sga', None) is not None:
+            # [SGA] 같은 부류의 문제: hook 이 읽는 stem 안내·센서 인덱스는 forward 동안만
+            # 유효하다. checkpoint 의 backward 재계산 시점에는 안내가 이미 해제돼 있다.
+            print("[FrozenViTEncoder] 🔴 GRADIENT_CHECKPOINT=true 거부 → off "
+                  "(SGA: backward 재계산 시점에는 stem 안내가 해제돼 있다)")
+            enable = False
         if hasattr(self.backbone, 'set_grad_checkpointing'):
             self.backbone.set_grad_checkpointing(enable)
 
@@ -728,13 +779,22 @@ class FrozenViTEncoder(nn.Module):
         Wp = (W // self.patch) * self.patch
         if (Hp, Wp) != (H, W):  # patch14 fallback: round to patch multiple
             x = F.interpolate(x, size=(Hp, Wp), mode='bilinear', align_corners=False)
+        h, w = Hp // self.patch, Wp // self.patch
+        # [SGA] hook 이 센서 인덱스·토큰 격자를 알 수 있게 심는다(sga 없으면 미사용).
+        self._sga_modality = modality_idx
+        self._cur_hw = (h, w)
         self.last_taps = None
         self._tap_buf.clear()
         tokens = self.backbone.forward_features(x)
-        h, w = Hp // self.patch, Wp // self.patch
         if self.tap_layers and self.collect_taps:
             self.last_taps = [self._to_map(self._tap_buf[j], h, w)
                               for j in range(len(self.tap_layers))]
+            if self.sga is not None and self._sga_placement == 'taps':
+                # [SGA] taps: 블록 출력은 바꾸지 않고 last_taps 사본에만 적용한다
+                # (백본 안 계산·최종 토큰은 off 와 같다).
+                self.last_taps = [
+                    self.sga.apply(m, modality_idx, j, self._sga_guidance)
+                    for j, m in enumerate(self.last_taps)]
         self._tap_buf.clear()
         if tokens.dim() == 4:  # some timm models return NHWC maps with dynamic_img_size
             return tokens.permute(0, 3, 1, 2).contiguous()
@@ -780,6 +840,12 @@ class FrozenViTEncoder(nn.Module):
         last_taps 는 tap 버퍼의 모달 평균으로 채운다 — 순차 경로의
         Σ_m taps/M 와 같은 결정론적 reduction 이라 P43 lateral 계약이 유지된다.
         """
+        if self.sga is not None:
+            # [SGA] 배치-모달 단일 forward 라 hook 이 센서 순서로 발화하지 않아 센서별
+            # 안내·적용을 할 수 없다(모델도 CMLC 조합을 거부한다).
+            raise RuntimeError(
+                "[SGA] 구조 안내 어댑터는 forward_coupled(CMLC)와 호환되지 않는다 — "
+                "순차 forward(encoder.forward) 경로만 지원한다.")
         if self.lora_mode == 'state_routed':
             # [P56-C] 단일 배치 forward 라 블록 hook 이 모달 순서로 발화하지 않아
             # α 를 모달별로 만들 수 없다(model.py 도 CMLC 조합을 거부한다).

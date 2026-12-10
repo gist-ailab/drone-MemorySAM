@@ -243,6 +243,47 @@ class SpatialPrior(nn.Module):
         self._last_sel = sel_weights if stash else None
         return out
 
+    def forward_with_per_sensor(self, x_list: List[torch.Tensor]):
+        """[SGA] `forward` 와 **같은** levels 를 돌려주되, 센서별 레벨 투영 특징도 함께
+        반환한다 → (levels, per_level_pj). per_level_pj 는 레벨 4개 × 센서 n개
+        (modal_indices 순서)다. SGA 가 stem 을 두 번 계산하지 않도록 `levels` 를
+        `HiResAdapter.forward(prior=...)` 에 넘겨 재사용한다. 기존 `forward` 와 동작·
+        출력(sensor_select 두 경로 모두)·_last_sel stash 가 완전히 같아야 한다 —
+        아래는 forward 의 계산을 그대로 따르되 pj 만 추가로 보관한다."""
+        if len(x_list) != self.num_modalities:
+            raise ValueError(f"[HIRES] SPM 모달 수 불일치: 입력 {len(x_list)} vs "
+                             f"num_modalities {self.num_modalities}.")
+        per_level_pj: List = [[] for _ in range(4)]
+        for m in self.modal_indices:
+            stem = self.stems[m] if self.mode == 'per_modal' else self.stem
+            raws = stem(x_list[m])
+            for k in range(4):
+                per_level_pj[k].append(self.fcs[m][k](raws[k]))
+        if not self.sensor_select:
+            # forward 의 단순 합과 동일한 덧셈 순서(센서 바깥·레벨 안).
+            acc: List = [None, None, None, None]
+            for pos in range(len(self.modal_indices)):
+                for k in range(4):
+                    pj = per_level_pj[k][pos]
+                    acc[k] = pj if acc[k] is None else acc[k] + pj
+            return acc, per_level_pj
+        n = len(self.modal_indices)
+        out: List = []
+        sel_weights: List = []
+        stash = (not self.training)
+        for k in range(4):
+            pjs = per_level_pj[k]
+            scores = torch.stack([self.sel[k](p) for p in pjs], 0)   # (n,B,1,Hk,Wk)
+            w = F.softmax(scores, dim=0)
+            out_k = pjs[0].new_zeros(pjs[0].shape)
+            for j in range(n):
+                out_k = out_k + w[j] * pjs[j]
+            out.append(float(n) * out_k)
+            if stash:
+                sel_weights.append(w.squeeze(2).permute(1, 0, 2, 3).detach())  # (B,n,Hk,Wk)
+        self._last_sel = sel_weights if stash else None
+        return out, per_level_pj
+
 
 # ── ConvFFN / Extractor ──────────────────────────────────────────────────────
 class _DWConv(nn.Module):
@@ -467,17 +508,25 @@ class HiResAdapter(nn.Module):
         return a + b
 
     def forward(self, x_list: List[torch.Tensor],
-                taps: List) -> List[torch.Tensor]:
+                taps: List, prior: Optional[List[torch.Tensor]] = None) -> List[torch.Tensor]:
         """x_list: 센서별 (B,3,H,W). taps:
           none/stem — 센서 합산·DIM 투영된 4개 (B,DIM,h,w);
           tap/both  — 슬롯 4개 × 센서 n개의 (B,DIM,h,w)(센서 순서 = modal_indices).
-        → fpn_dim 레벨 리스트 [s4,s8,s16,s32]."""
+        → fpn_dim 레벨 리스트 [s4,s8,s16,s32].
+
+        [SGA] `prior`(c1~c4)가 주어지면 `self.spm(x_list)` 를 다시 계산하지 않고 그것을
+        쓴다(SGA 가 `spm.forward_with_per_sensor` 로 이미 계산한 levels). prior=None 이면
+        지금과 완전히 같다. _last_stem_sel stash 는 prior 경로에서도 그대로 동작한다 —
+        forward_with_per_sensor 가 그 전에 spm._last_sel 을 채워 둔다."""
         if taps is None or len(taps) != self.num_taps:
             raise ValueError("[HIRES] 어댑터가 켜졌는데 탭이 수집되지 않았다 "
                              "(MODEL.TAPS 를 켜고 LAYERS 를 4개로 두라).")
         self._last_stem_sel = None
         self._last_tap_attn = None
-        c1, c2, c3, c4 = self.spm(x_list)
+        if prior is not None:
+            c1, c2, c3, c4 = prior
+        else:
+            c1, c2, c3, c4 = self.spm(x_list)
         if self.stem_select and not self.training:
             self._last_stem_sel = self.spm._last_sel
         B = c2.shape[0]
