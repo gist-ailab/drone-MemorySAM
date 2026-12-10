@@ -44,4 +44,4 @@
 
 | [2026-10-28-hires-routed-lora-plan.md](2026-10-28-hires-routed-lora-plan.md) | 고해상 신호 구동 토큰 적응 LoRA 실험 계획(프로브 → 구현 → 1시드 → 3시드, 게이트 사전등록; P56-C 재검) — PRB-DRN-261020-01 |
 
-| [2026-12-10-cross-sensor-exchange-proposal.md](2026-12-10-cross-sensor-exchange-proposal.md) | 후보 나 제안서(개정 4) — 구조 공유 어댑터: 센서끼리 값이 아니라 볼 자리(변형 합성곱의 오프셋)를 공유, 값은 센서 전용, 백본 안 값 교환 없음. 선행 조사 판정(원리는 기존에 있고 구성만 좁게 새롭다, 최근접 = MGSnet · GeoDINO · DKN), 기존 방법의 어댑터 자리 표, 비교 팔(P = 센서별 오프셋, F = FuseAdapt 식 값 교환), 사전 기준, 누출 측정. 미등록(user 결정 대기). 조사 보고 3건 = 2026-12-10-cross-sensor-exchange-research/ |
+| [2026-12-10-cross-sensor-exchange-proposal.md](2026-12-10-cross-sensor-exchange-proposal.md) | 후보 나 제안서(개정 5) — 구조 안내 어댑터: 모든 센서의 원본을 보는 고해상 곁가지가 볼 자리(변형 합성곱의 오프셋)를 정하고 각 센서의 동결 백본 특징이 그 자리에서 자기 값만 모음. 곁가지에서 백본 쪽으로 넘어가는 것은 좌표뿐, 백본에 요구하는 것은 특징 지도뿐. 선행 조사 판정(원리는 기존에 있고 조합만 좁게 새롭다, 최근접 = ViT-Adapter 추출기 · MGSnet · AnyUp), 백본 범위 주장의 조건, 비교 팔(P · V · S-전용 · S-탭 · F), 사전 기준, 누출 측정. 미등록(user 결정 대기). 조사 보고 3건 = 2026-12-10-cross-sensor-exchange-research/ |
