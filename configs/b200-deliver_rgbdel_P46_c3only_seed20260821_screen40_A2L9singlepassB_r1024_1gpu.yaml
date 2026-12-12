@@ -1,4 +1,4 @@
-# [2026-12-13 manager · user 직접 '우리 해상도가 지금 fuseadapt꺼보다 낮다는거지? 1024로 다시돌려봐'] 원본 = configs/b200-deliver_rgbdel_P46_c3only_seed20260821_screen40_A2L9singlepassB_1gpu.yaml. 바뀐 변수 = TRAIN.IMAGE_SIZE 768→1024(FuseAdapt DELIVER 학습 입력 1024×1024 와 맞춤). 부수 = SAVE_DIR(_r1024).
+# [2026-12-13 manager · user 직접 '우리 해상도가 지금 fuseadapt꺼보다 낮다는거지? 1024로 다시돌려봐'] 원본 = configs/b200-deliver_rgbdel_P46_c3only_seed20260821_screen40_A2L9singlepassB_1gpu.yaml. 바뀐 변수 = TRAIN.IMAGE_SIZE 768→1024 + DATASET.DGFUSION_AUG true→false(FuseAdapt 학습 입력 1024·증강과 맞춤, user 12-13 "fuseadapt에서 썼다는 agumentation확인해서 그것도 적용해줘"). 부수 = SAVE_DIR(_r1024).
 # [DRN-261207-01 2026-12-07 discussion · user 직접 지시("응 같은 크기 백본도 b200에 올려줘 … 추가로 더 차지하지는 말아줘")] 백본 크기 대조 — 단일 패스를 DINOv3-B(ViT-B/16)로. elice-b200 의 기존 GPU 3장 안에서만 배치.
 #   원본 = configs/b200-deliver_rgbdel_P46_c3only_seed20260903_screen40_A2L9singlepass_1gpu.yaml. 바뀐 변수 = 백본 네 키(MODEL.BACKBONE · BACKBONE_TIMM · BACKBONE_FALLBACK · TAPS.LAYERS [3,6,9,12], DRN-261105-01 의 A2-B 와 같은 값). 부수 = TRAIN.SEED · SAVE_DIR. 배치 1 유지.
 # [2026-11-30 manager] levine 학습이 다른 사용자 프로세스에 GPU 를 뺏겨 OOM 으로 중단 → elice-b200 에서(user 2026-11-30 'b200 비어 있는 곳에 우리 실험 올려') AUTO_RESUME 이어 학습. 원본 = configs/levine-deliver_rgbdel_P46_c3only_seed20260903_screen40_A2L9singlepass_1gpu.yaml. 바뀐 것 = DATASET ROOT/FILE 경로만(SAVE_DIR 동일 = 같은 last_checkpoint 에서 재개).
@@ -217,7 +217,7 @@ DATASET:
   LIDAR_SUBROOT : null
   NIGHT_TRANSLATION : false
   # DGFusion 공정선: PhysAug OFF + SSD photometric (ColorAugSSD, ISSUE-026 픽스본)
-  DGFUSION_AUG  : true
+  DGFUSION_AUG  : false   # [DRN-261213-01] FuseAdapt 와 같은 증강(RandomColorJitter p0.2 · 좌우 반전 · GaussianBlur 3x3 p0.2 · RandomResizedCrop 0.5–2.0)
   PHYSAUG:
     ENABLE    : false
     P         : 0.40
