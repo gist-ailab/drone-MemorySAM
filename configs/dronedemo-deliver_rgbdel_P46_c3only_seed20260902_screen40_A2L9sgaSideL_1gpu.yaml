@@ -1,4 +1,4 @@
-# [2026-12-14 manager · analysis 요청(user 직접 'ViT-L 구조안내 어댑터 3시드 등록하고 monitoring에 보내줘')] drone-demo(RTX 5090) 배치 — 원본 levine-deliver_rgbdel_P46_c3only_seed20260902_screen40_A2L9sgaSideL_1gpu.yaml 에서 DATASET.ROOT·TEST.FILE 경로만 바꿈
+# [2026-12-14 manager · analysis 요청(user 직접 'ViT-L 구조안내 어댑터 3시드 등록하고 monitoring에 보내줘')] drone-demo(RTX 5090) 배치 — 원본 levine-deliver_rgbdel_P46_c3only_seed20260902_screen40_A2L9sgaSideL_1gpu.yaml 에서 DATASET.ROOT·TEST.FILE 경로만 바꿈(drone-demo 로컬 사본; 재부팅 후 /ailab_mat2 미마운트)
 # [DRN-261214-02 2026-12-14 analysis · user 직접 지시('응 ViT-L 구조안내 어댑터 3시드 등록하고 monitoring에 보내줘')] 구조 안내 어댑터(SGA) S 팔, DINOv3 ViT-L.
 #   원본 = configs/levine-deliver_rgbdel_P46_c3only_seed20260903_screen40_A2L9singlepass_1gpu.yaml. 바뀐 변수 = MODEL.SGA 블록 신규(DRN-261210-02 S 팔과 같은 값). 부수 = TRAIN.SEED 20260902 · SAVE_DIR.
 # [DRN-261128-01 2026-11-28 manager · user 직접 지시(discussion 11-28 '등록하고 monitoring 에 보내줘 … 바로 들어가서')] DELIVER 단일 패스 셋째 시드.
@@ -216,7 +216,7 @@ MODEL:
 
 DATASET:
   NAME          : DELIVER
-  ROOT          : '/ailab_mat2/dataset/DELIVER'   # jarvis DELIVER path
+  ROOT          : '/home/ailab-drone-demo/workspace/jemo_maeng/dset/DELIVER'   # jarvis DELIVER path
   IGNORE_LABEL  : 255
   MODALS        : ['img', 'depth', 'event', 'lidar']
   RGB_SUBROOT   : null
@@ -302,6 +302,6 @@ WANDB:
 
 TEST:
   MODEL_PATH    : ''
-  FILE          : '/ailab_mat2/dataset/DELIVER'
+  FILE          : '/home/ailab-drone-demo/workspace/jemo_maeng/dset/DELIVER'
   IMAGE_SIZE    : [768, 768]
   OVERLAY       : false
