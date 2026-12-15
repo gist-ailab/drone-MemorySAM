@@ -199,6 +199,29 @@ def make_toggles(core):
                 core._sga_on = saved[1]
             return restore
         T['sga_off'] = _sga_off
+        # [SGA] 센서별 실행-중 건너뛰기 토글(분석용). _enc._sga_skip_modal 에 인덱스를
+        # 넣어 그 센서에만 어댑터를 끈다(구조 특징 S 는 그대로 — 잔차만 뺀다). restore 는
+        # 원래 집합으로 되돌린다. 실제로 걸리는 센서(applies_to True)만 등록한다.
+        _sga = _enc.sga
+        _modal_names = list(getattr(core, 'modalities', []))
+
+        def _make_skip(idxset):
+            def _apply():
+                saved = _enc._sga_skip_modal
+                _enc._sga_skip_modal = frozenset(set(saved) | set(idxset))
+
+                def restore():
+                    _enc._sga_skip_modal = saved
+                return restore
+            return _apply
+
+        for _si, _nm in enumerate(_modal_names):
+            if not _sga.applies_to(_si):
+                continue
+            T[f'sga_off_{_nm}'] = _make_skip({_si})
+        if len(_modal_names) > 1:
+            # 첫 센서(인덱스 0)를 뺀 나머지 전부를 끈다(보조 센서 전체 기여 측정).
+            T['sga_off_aux'] = _make_skip(set(range(1, len(_modal_names))))
     return T
 
 

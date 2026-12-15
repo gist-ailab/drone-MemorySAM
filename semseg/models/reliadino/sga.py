@@ -131,6 +131,7 @@ class StructureGuidedAdapter(nn.Module):
     def __init__(self, num_modalities: int, embed_dim: int, bottleneck_dim: int,
                  struct_dim: int, guide: str, pass_mode: str,
                  hires_dim: int = 0, modal_indices: Optional[Sequence[int]] = None,
+                 apply_indices: Optional[Sequence[int]] = None,
                  norm: str = 'gn'):
         super().__init__()
         self.num_modalities = int(num_modalities)
@@ -157,21 +158,42 @@ class StructureGuidedAdapter(nn.Module):
                 "[SGA] GUIDE: side_private 는 HIRES_ADAPTER.MODALS 가 전 센서를 덮어야 "
                 f"한다(modal_indices={self.modal_indices}, num_modalities={self.num_modalities}).")
 
+        # [SGA-APPLY] 어댑터를 거는 센서 인덱스. None → 전 센서. 걸지 않는 센서에는
+        # up/down 파라미터를 만들지 않아(빈 ModuleList) 그 센서 특징을 건드리지 않는다.
+        # 전 센서(None=tuple(range(n)))일 때는 모듈 생성 순서·난수 소비가 지금과 같다.
+        if apply_indices is None:
+            self.apply_indices = tuple(range(self.num_modalities))
+        else:
+            _ai = [int(i) for i in apply_indices]
+            if len(_ai) == 0:
+                raise ValueError("[SGA] apply_indices 가 빈 값이다 — 최소 한 센서는 걸어야 한다.")
+            if len(set(_ai)) != len(_ai):
+                raise ValueError(f"[SGA] apply_indices 에 중복이 있다 (got {tuple(apply_indices)!r}).")
+            for i in _ai:
+                if not (0 <= i < self.num_modalities):
+                    raise ValueError(
+                        f"[SGA] apply_indices 의 인덱스 {i} 가 범위 밖이다 "
+                        f"(num_modalities={self.num_modalities}).")
+            self.apply_indices = tuple(sorted(_ai))
+
         C, DIM = self.embed_dim, self.dim
         # 센서 전용 up 투영 U[s][k] — GELU(LN2d(Y)) 뒤 DIM→C, weight·bias 0(초기 잔차 0).
+        # 걸지 않는 센서 자리에는 빈 nn.ModuleList() 를 둬 파라미터·state_dict 키가 없다.
         self.up = nn.ModuleList(
-            nn.ModuleList(self._make_up(DIM, C) for _ in range(4))
-            for _ in range(self.num_modalities))
+            (nn.ModuleList(self._make_up(DIM, C) for _ in range(4))
+             if s in self.apply_indices else nn.ModuleList())
+            for s in range(self.num_modalities))
         # 지점별 학습 스칼라 alpha[k], 초기값 1.0.
         self.alpha = nn.Parameter(torch.ones(4))
 
         if self.pass_mode == 'offsets':
             # 센서 전용 down 투영 D[s][k] = LN(X) → C→DIM.
             self.down = nn.ModuleList(
-                nn.ModuleList(
+                (nn.ModuleList(
                     nn.Sequential(LayerNorm2d(C), nn.Conv2d(C, DIM, 1))
                     for _ in range(4))
-                for _ in range(self.num_modalities))
+                 if s in self.apply_indices else nn.ModuleList())
+                for s in range(self.num_modalities))
             # 오프셋·변조 예측 conv P[k] — 3×3, 출력 27(오프셋 18 + 변조 9), 0 초기화.
             p_in = DIM if self.guide == 'self' else self.struct_dim
             self.P = nn.ModuleList(nn.Conv2d(p_in, 27, 3, padding=1) for _ in range(4))
@@ -247,9 +269,15 @@ class StructureGuidedAdapter(nn.Module):
         cache[pos] = S
         return S
 
+    def applies_to(self, modality_idx: int) -> bool:
+        """어댑터가 이 센서(modality_idx)에 잔차를 더하는가."""
+        return int(modality_idx) in self.apply_indices
+
     def apply(self, X: torch.Tensor, modality_idx: int, k: int,
               guidance: Optional[Dict]) -> torch.Tensor:
         """X(B,C,h,w) 패치 토큰 맵에 지점 k·센서 modality_idx 의 잔차를 더해 돌려준다."""
+        if modality_idx not in self.apply_indices:
+            return X                              # 걸지 않는 센서: 무계산·구조 캐시 불변
         h, w = int(X.shape[-2]), int(X.shape[-1])
         if self.pass_mode == 'offsets':
             B_s = self.down[modality_idx][k](X)               # (B, DIM, h, w)

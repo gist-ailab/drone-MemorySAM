@@ -327,6 +327,7 @@ class ReliaDINO(nn.Module):
                  sga_placement: str = 'inblock',
                  sga_dim: int = 32,
                  sga_struct_dim: int = 128,
+                 sga_apply_modals: Optional[Sequence[str]] = None,
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
                  # 층을 만들지 않아 forward·state_dict 가 QAF 미도입본과 byte-동일).
                  qaf_enable: bool = False,
@@ -1155,11 +1156,34 @@ class ReliaDINO(nn.Module):
             _modal_idx = (self.hires.modal_indices if self.hires is not None
                           else tuple(range(self.num_modalities)))
             _hdim = self.hires.dim if self.hires is not None else 0
+            # [SGA-APPLY] MODEL.SGA.APPLY_MODALS 센서 이름 → 인덱스(오름차순 튜플).
+            # None/키 없음 → 전 센서. 모르는 이름·빈 리스트·중복은 막는다. 구조 특징 S
+            # 는 여전히 전 센서 stem 에서 만들고, 바뀌는 것은 잔차를 더하는 센서뿐이다.
+            if sga_apply_modals is None:
+                _apply_idx = None
+            else:
+                _names = list(sga_apply_modals)
+                if len(_names) == 0:
+                    raise ValueError(
+                        "[SGA] APPLY_MODALS 가 빈 리스트다 — 최소 한 센서는 걸어야 "
+                        "한다(전 센서면 키를 빼라).")
+                _seen, _idxs = set(), []
+                for _nm in _names:
+                    if _nm not in self.modalities:
+                        raise ValueError(
+                            f"[SGA] APPLY_MODALS 의 '{_nm}' 가 DATASET.MODALS"
+                            f"({self.modalities})에 없다.")
+                    _i = self.modalities.index(_nm)
+                    if _i in _seen:
+                        raise ValueError(f"[SGA] APPLY_MODALS 에 '{_nm}' 가 중복된다.")
+                    _seen.add(_i)
+                    _idxs.append(_i)
+                _apply_idx = tuple(sorted(_idxs))
             sga = StructureGuidedAdapter(
                 num_modalities=self.num_modalities, embed_dim=dim,
                 bottleneck_dim=int(sga_dim), struct_dim=int(sga_struct_dim),
                 guide=_guide, pass_mode=_pass, hires_dim=_hdim,
-                modal_indices=_modal_idx)
+                modal_indices=_modal_idx, apply_indices=_apply_idx)
             self.encoder.set_sga(sga, _place)
             self._sga_on = True
             self._sga_placement = _place
@@ -1192,9 +1216,11 @@ class ReliaDINO(nn.Module):
         if _rank0 and self._sga_on:
             _sga = self.encoder.sga
             _sp = sum(p.numel() for p in _sga.parameters())
+            _apply_names = ','.join(self.modalities[i] for i in _sga.apply_indices)
             print(f"[SGA] guide={_sga.guide} pass={_sga.pass_mode} "
                   f"placement={self._sga_placement} dim={_sga.dim} "
-                  f"struct_dim={_sga.struct_dim} params={_sp:,}", flush=True)
+                  f"struct_dim={_sga.struct_dim} params={_sp:,}"
+                  f" apply={_apply_names}", flush=True)
         if _rank0:
             n_lora = sum(p.numel() for n, p in self.named_parameters()
                          if p.requires_grad and '.attn.qkv.' in n and '.base.' not in n)
@@ -2769,6 +2795,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         sga_placement=sga.get('PLACEMENT', 'inblock'),
         sga_dim=sga.get('DIM', 32),
         sga_struct_dim=sga.get('STRUCT_DIM', 128),
+        sga_apply_modals=sga.get('APPLY_MODALS', None),
         # [P54-QAF] 품질 인지 융합 (기본 OFF → 키 없으면 byte-동일)
         qaf_enable=qaf.get('ENABLE', False),
         qaf_mask_modals=qaf.get('MASK_MODALS', ['depth', 'lidar']),

@@ -52,12 +52,12 @@ def make_spm(n, seed=1):
                         norm='gn', modal_indices=tuple(range(n)), sensor_select=False)
 
 
-def make_sga(n, guide, pass_mode, embed_dim, seed=2):
+def make_sga(n, guide, pass_mode, embed_dim, seed=2, apply_indices=None):
     torch.manual_seed(seed)
     return StructureGuidedAdapter(
         num_modalities=n, embed_dim=embed_dim, bottleneck_dim=SGA_DIM,
         struct_dim=SGA_SDIM, guide=guide, pass_mode=pass_mode, hires_dim=HDIM,
-        modal_indices=tuple(range(n)))
+        modal_indices=tuple(range(n)), apply_indices=apply_indices)
 
 
 def inputs(n, S=128, seed=1234):
@@ -95,6 +95,8 @@ def taps_maxabs(ta, tb):
 def randomize_U(sga):
     with torch.no_grad():
         for per_sensor in sga.up:
+            if len(per_sensor) == 0:
+                continue                      # 걸지 않는 센서의 빈 자리는 건너뛴다
             for seq in per_sensor:
                 seq[2].weight.normal_()
                 seq[2].bias.normal_()
@@ -365,6 +367,144 @@ def test_autocast_bf16():
     print("  [PASS] autocast bf16: side/offsets forward 오류 없이 실행")
 
 
+def test_apply_default_equivalence():
+    """11. 기본값 등가: apply_indices=None 과 tuple(range(n)) 의 state_dict 가
+    키·값까지 같다(같은 시드)."""
+    n, C = 4, 16
+    for guide, pass_mode in [('side', 'offsets'), ('self', 'offsets'), ('side', 'values')]:
+        sd0 = make_sga(n, guide, pass_mode, C, apply_indices=None).state_dict()
+        sd1 = make_sga(n, guide, pass_mode, C, apply_indices=tuple(range(n))).state_dict()
+        assert set(sd0) == set(sd1), \
+            f"{guide}/{pass_mode}: state_dict 키가 다르다"
+        for k in sd0:
+            assert torch.equal(sd0[k], sd1[k]), \
+                f"{guide}/{pass_mode}: '{k}' 값이 다르다"
+    print("  [PASS] apply 기본값 등가: None 과 tuple(range(n)) 의 state_dict 키·값 동일")
+
+
+def test_apply_partial():
+    """12. 일부 센서만(n=4, apply=(1,2,3)): 센서0 자리 키 없음, 센서0 출력·탭이
+    SGA 없음과 정확히 같고 센서1·2·3 은 달라짐, 전 파라미터 grad≠0, 파라미터 수가
+    센서0 의 up[0]·down[0] 몫만큼 적음."""
+    n = 4
+    for guide, pass_mode in [('side', 'offsets'), ('side', 'values')]:
+        for place in PLACEMENTS:
+            enc = make_encoder(n=n); spm = make_spm(n); xs = inputs(n)
+            enc.eval()
+            with torch.no_grad():
+                ref_outs, ref_taps = run_encoder(enc, spm, xs, uses_stem=False)  # SGA 없음
+            sga = make_sga(n, guide, pass_mode, enc.embed_dim, apply_indices=(1, 2, 3)).eval()
+            sd = sga.state_dict()
+            assert not any(k.startswith('up.0.') or k.startswith('down.0.') for k in sd), \
+                f"{guide}/{pass_mode}: 센서0 파라미터 키(up.0./down.0.)가 남아 있다"
+            # 파라미터 수: 전 센서판에서 센서0 의 up[0]·down[0] 몫을 세어 비교.
+            full = make_sga(n, guide, pass_mode, enc.embed_dim, apply_indices=None)
+            n0 = sum(p.numel() for p in full.up[0].parameters())
+            if full.down is not None:
+                n0 += sum(p.numel() for p in full.down[0].parameters())
+            d_params = (sum(p.numel() for p in full.parameters())
+                        - sum(p.numel() for p in sga.parameters()))
+            assert d_params == n0, \
+                f"{guide}/{pass_mode}: 파라미터 수 차이 {d_params} != 센서0 몫 {n0}"
+            randomize_U(sga)
+            randomize_P(sga)
+            enc.set_sga(sga, place)
+            with torch.no_grad():
+                outs, taps = run_encoder(enc, spm, xs, uses_stem=sga.uses_stem)
+            d0 = (ref_outs[0] - outs[0]).abs().max().item()
+            dt0 = max((u - v).abs().max().item() for u, v in zip(ref_taps[0], taps[0]))
+            assert d0 == 0.0, f"{guide}/{pass_mode}/{place}: 센서0 출력이 SGA 없음과 다르다 ({d0:.2e})"
+            assert dt0 == 0.0, f"{guide}/{pass_mode}/{place}: 센서0 탭이 SGA 없음과 다르다 ({dt0:.2e})"
+            for i in (1, 2, 3):
+                di = (ref_outs[i] - outs[i]).abs().max().item()
+                dti = max((u - v).abs().max().item() for u, v in zip(ref_taps[i], taps[i]))
+                if place == 'inblock':
+                    assert di > 1e-6 and dti > 1e-6, \
+                        f"{guide}/{pass_mode}/inblock: 센서{i} 출력·탭이 안 바뀜 ({di:.2e},{dti:.2e})"
+                else:   # taps: 출력 불변·탭만 변화
+                    assert di == 0.0 and dti > 1e-6, \
+                        f"{guide}/{pass_mode}/taps: 센서{i} out≠0 혹은 tap 불변 ({di:.2e},{dti:.2e})"
+            # backward: 남은 전 SGA 파라미터 grad≠0 (쓰이지 않는 파라미터 없음).
+            enc.train(); spm.train()
+            enc.zero_grad(set_to_none=True); spm.zero_grad(set_to_none=True)
+            g_outs, g_taps = run_encoder(enc, spm, xs, uses_stem=sga.uses_stem, capture_taps=True)
+            loss = sum(o.sum() for o in g_outs) + sum(t.sum() for tp in g_taps for t in tp)
+            loss.backward()
+            for name, p in sga.named_parameters():
+                assert _nonzero_grad(p), f"{guide}/{pass_mode}/{place}: sga.{name} grad 없음/0"
+            enc.sga = None
+    print("  [PASS] apply 일부 센서(1,2,3): 센서0 키·출력·탭 불변, 1·2·3 변화, "
+          "전 파라미터 grad≠0, 파라미터 수 센서0 몫만큼 감소")
+
+
+def test_runtime_skip():
+    """13. 실행 중 건너뛰기: 전 센서 SGA(side/offsets)에서 _sga_skip_modal={0} 이면
+    센서0 은 SGA 없음과 정확히 같고 나머지는 건너뛰기 전과 같다. frozenset() 로
+    되돌리면 건너뛰기 전으로 복귀."""
+    n = 4
+    for place in PLACEMENTS:
+        enc = make_encoder(n=n); spm = make_spm(n); xs = inputs(n)
+        enc.eval()
+        with torch.no_grad():
+            ref_outs, ref_taps = run_encoder(enc, spm, xs, uses_stem=False)      # SGA 없음
+        sga = make_sga(n, 'side', 'offsets', enc.embed_dim).eval()
+        randomize_U(sga); randomize_P(sga)
+        enc.set_sga(sga, place)
+        with torch.no_grad():
+            base_outs, base_taps = run_encoder(enc, spm, xs, uses_stem=True)      # 건너뛰기 전
+        enc._sga_skip_modal = frozenset({0})
+        with torch.no_grad():
+            skip_outs, skip_taps = run_encoder(enc, spm, xs, uses_stem=True)
+        d0 = (ref_outs[0] - skip_outs[0]).abs().max().item()
+        dt0 = max((u - v).abs().max().item() for u, v in zip(ref_taps[0], skip_taps[0]))
+        assert d0 == 0.0 and dt0 == 0.0, \
+            f"{place}: 건너뛴 센서0 이 SGA 없음과 다르다 (out {d0:.2e}, tap {dt0:.2e})"
+        for i in (1, 2, 3):
+            di = (base_outs[i] - skip_outs[i]).abs().max().item()
+            dti = max((u - v).abs().max().item() for u, v in zip(base_taps[i], skip_taps[i]))
+            assert di == 0.0 and dti == 0.0, \
+                f"{place}: 센서{i} 가 건너뛰기 전과 다르다 (out {di:.2e}, tap {dti:.2e})"
+        enc._sga_skip_modal = frozenset()
+        with torch.no_grad():
+            back_outs, back_taps = run_encoder(enc, spm, xs, uses_stem=True)
+        for i in range(n):
+            dbi = (base_outs[i] - back_outs[i]).abs().max().item()
+            dbt = max((u - v).abs().max().item() for u, v in zip(base_taps[i], back_taps[i]))
+            assert dbi == 0.0 and dbt == 0.0, \
+                f"{place}: frozenset() 복귀 후 센서{i} 가 건너뛰기 전과 다르다 ({dbi:.2e},{dbt:.2e})"
+        enc.sga = None
+    print("  [PASS] 실행 중 건너뛰기: skip={0} 이면 센서0=SGA없음·나머지 불변, "
+          "복귀 시 원복(inblock·taps)")
+
+
+def test_side_private_partial():
+    """14. side_private + 일부 센서: ('side_private','offsets'), apply=(1,2,3) 에서
+    오류 없이 돌고 센서0 은 그대로."""
+    n = 4
+    for place in PLACEMENTS:
+        enc = make_encoder(n=n); spm = make_spm(n); xs = inputs(n)
+        enc.eval()
+        with torch.no_grad():
+            ref_outs, ref_taps = run_encoder(enc, spm, xs, uses_stem=False)
+        sga = make_sga(n, 'side_private', 'offsets', enc.embed_dim,
+                       apply_indices=(1, 2, 3)).eval()
+        randomize_U(sga); randomize_P(sga)
+        enc.set_sga(sga, place)
+        with torch.no_grad():
+            outs, taps = run_encoder(enc, spm, xs, uses_stem=sga.uses_stem)
+        d0 = (ref_outs[0] - outs[0]).abs().max().item()
+        dt0 = max((u - v).abs().max().item() for u, v in zip(ref_taps[0], taps[0]))
+        assert d0 == 0.0 and dt0 == 0.0, \
+            f"side_private/{place}: 센서0 이 변했다 (out {d0:.2e}, tap {dt0:.2e})"
+        changed = any(
+            ((ref_outs[i] - outs[i]).abs().max().item() > 1e-6) if place == 'inblock'
+            else (max((u - v).abs().max().item() for u, v in zip(ref_taps[i], taps[i])) > 1e-6)
+            for i in (1, 2, 3))
+        assert changed, f"side_private/{place}: 적용 센서(1,2,3)가 하나도 안 바뀜"
+        enc.sga = None
+    print("  [PASS] side_private + 일부 센서: 오류 없이 실행·센서0 불변·적용 센서 변화")
+
+
 def main():
     torch.set_num_threads(1)
     print("[SGA SMOKE]")
@@ -378,6 +518,10 @@ def main():
     test_stash()
     test_patch14_single_sensor()
     test_autocast_bf16()
+    test_apply_default_equivalence()
+    test_apply_partial()
+    test_runtime_skip()
+    test_side_private_partial()
     print("ALL PASS")
     return 0
 

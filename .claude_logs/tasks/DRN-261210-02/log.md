@@ -48,3 +48,13 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 이 세션의 답: 세 가지는 이 항목의 S 팔 한 모델에 모두 들어 있다. 위치별 센서 선택은 구조 특징의 센서 무게(`encoder.sga.fold.sel`)이고 볼 자리를 정하는 데만 쓰인다. DRN-261210-01(`HIRES_ADAPTER.SENSOR_SELECT both`: 고해상 경로가 디코더로 내보내는 값의 선택)은 다른 실험이고 S 팔 config 에서는 꺼져 있다. 근거 = inbox note 20261211-173415-note-49c381fe.
 - user 의 답(monitoring 이 전한 원문): "우선 가 로 하는게 목표야". 여기서 (가) = S 팔 안의 선택으로 충분하다는 선택지다. S 팔 config 는 그대로 두고, DRN-261210-01 과 합친 학습은 올리지 않는다. 계획(plan.md)의 팔과 사전 기준은 바뀌지 않는다.
 - 합친 설정(`MODEL.SGA` S + `SENSOR_SELECT both`)은 CPU 에서 생성과 forward · backward 가 도는 것만 확인했다(ViT-B, 초기 출력이 센서 선택만 켠 모델과 같음). 학습 루프와 GPU 는 미확인.
+
+## 2026-12-15 어댑터를 거는 센서를 고르는 옵션 `MODEL.SGA.APPLY_MODALS` (작성 = 워커 labcode, 검수 = 세션 "mmsam | manuscript discussion")
+
+- 계기: MUSES 4센서 ViT-L s2 에서 전 센서 S 팔이 같은 시드 단일 패스보다 정상 입력에서 낮다(manager 보고: 공식 val 81.33 대 82.06, test 79.381 대 80.201, 결측 15조합은 66.39 대 64.67 로 높음). RGB 만 남긴 조합에서 이미 −0.47 이고 융합의 혼합 스칼라는 그대로라서(manager 확인), 원인이 RGB 흐름에 건 어댑터인지 가르는 실험(E1)이 필요하다. 검토 전문 = inbox note 20261215-154342-note-7e7432d4.
+- 옵션: `MODEL.SGA.APPLY_MODALS`(센서 이름 리스트, 없으면 전 센서). 구조 특징 S 는 전 센서 stem 그대로이고, 잔차를 더하는 센서만 고른다. 걸지 않는 센서에는 어댑터 파라미터를 만들지 않는다. `[SGA]` 로그 줄 끝에 ` apply=<센서 이름>` 이 붙는다.
+- 분석 토글: `tools/module_ablation.py` 에 `sga_off_<센서>`(그 센서만 끔)와 `sga_off_aux`(첫 센서를 뺀 전부를 끔). 인코더의 `_sga_skip_modal` 집합으로 동작한다.
+- 확인(모두 CPU): `tools/smoke_sga.py` 14항목 통과(신규 4항목: 기본값 등가, 일부 센서만, 실행 중 건너뛰기, side_private + 일부 센서), 기존 스모크 4종과 평가 하네스 가드 통과. 옵션을 쓰지 않으면 변경 전 코드와 state_dict 가 값까지 같다(세 팔과 기준 모델의 해시 대조). RGB 를 뺀 모델은 같은 시드 기준과 초기 가중치 · 초기 출력이 같고, 0 초기화 부품에 임의값을 넣어도 RGB 흐름의 인코더 출력이 기준과 정확히 같다. 학습 모드 forward · backward 에서 어댑터 파라미터 126개 모두 gradient 가 0 이 아니다.
+- 파라미터 수: ViT-B 는 전 센서 1,103,200 → RGB 제외 896,992, ViT-L(MUSES 4센서)은 1,377,632 → 1,102,816. MUSES 설정의 `total_trainable` 은 75,340,477 → 75,065,661.
+- E1 설정 초안(미등록): `configs/b200-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaAuxL_s2_768.yaml`. 전 센서판과 yaml 차이는 `MODEL.SGA.APPLY_MODALS` 와 `SAVE_DIR` 뿐이다. 경로는 B200 기준이라 배치할 서버에 맞게 파생해야 한다.
+- 확인하지 못한 것: GPU 에서의 실행. CPU 학습 루프는 작업 머신의 부하로 제한 시간 안에 첫 step 을 넘기지 못해 다시 돌리는 중이다(모델 생성 로그와 한 step 의 forward · backward 는 확인).
