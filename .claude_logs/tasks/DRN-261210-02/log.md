@@ -58,3 +58,4 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 파라미터 수: ViT-B 는 전 센서 1,103,200 → RGB 제외 896,992, ViT-L(MUSES 4센서)은 1,377,632 → 1,102,816. MUSES 설정의 `total_trainable` 은 75,340,477 → 75,065,661.
 - E1 설정 초안(미등록): `configs/b200-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaAuxL_s2_768.yaml`. 전 센서판과 yaml 차이는 `MODEL.SGA.APPLY_MODALS` 와 `SAVE_DIR` 뿐이다. 경로는 B200 기준이라 배치할 서버에 맞게 파생해야 한다.
 - 확인하지 못한 것: GPU 에서의 실행. CPU 학습 루프는 작업 머신의 부하로 제한 시간 안에 첫 step 을 넘기지 못해 다시 돌리는 중이다(모델 생성 로그와 한 step 의 forward · backward 는 확인).
+- 추가(2026-12-15, 같은 날 뒤): CPU 학습 루프를 제한 시간을 늘려 다시 돌렸다. RGB 를 뺀 설정(DELIVER ViT-B, 256 크롭, `APPLY_MODALS: [depth, event, lidar]`)으로 13 step 을 오류 없이 지났고 loss 는 14.09 → 14.24 로 유한하다. 로그의 `[SGA] … params=896,992 apply=depth,event,lidar` 와 `total_trainable=53,463,359` 는 예상값과 같다. GPU 실행은 여전히 미확인이다.
