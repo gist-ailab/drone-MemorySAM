@@ -64,3 +64,5 @@ MUSES 4센서 ViT-L s2 에서 모든 센서에 어댑터를 건 S 팔(DRN-261214
 - GPU 에서의 실행은 확인하지 못했다(CPU 스모크 14항목, 모델 생성, 학습 모드 한 step, DELIVER ViT-B 설정의 CPU 학습 루프 13 step 만 확인).
 
 ## 정정
+
+- 2026-12-15 (같은 날, 기동 전): 4절의 메모리 값이 틀렸다. "24GB 카드에서 약 12GB"는 옛 설정 주석에서 옮긴 값이고, 실제로는 약 20GB 를 쓴다. manager 가 16:52 에 drone-demo(RTX 5090 32GB)에서 15.4GB 를 쓰는 평가 옆에 올렸다가 학습 쪽이 첫 iteration 에서 OOM 으로 끝났다(평가는 계속 진행됐다, manager 보고). 이 런은 다른 작업과 같은 GPU 에 함께 올릴 수 없다. user 지시("기존꺼 끄고 넣지는말고")에 따라 도는 작업은 멈추지 않고, drone-demo 의 DELIVER 평가가 끝난 뒤 순차로 시작한다(그 뒤가 DRN-261215-01). 서버용 설정은 `configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaAuxL_s2_768.yaml`(manager 파생, d10ef68)이다. 기동 때의 설정 확인값은 4절의 값과 같았다(`params=1,102,816 apply=lidar,event,radar`, `total_trainable=75,065,661`).
