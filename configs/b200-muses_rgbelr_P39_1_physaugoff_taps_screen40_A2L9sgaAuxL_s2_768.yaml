@@ -1,4 +1,4 @@
-# [2026-12-15 discussion · E1 초안, 미등록] MUSES 4센서 SGA 를 보조 센서 흐름에만 거는 판(E1). 원본 = configs/b200-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaSideL_s2_768.yaml.
+# [2026-12-15 discussion · DRN-261215-02] MUSES 4센서 SGA 를 보조 센서 흐름에만 거는 판(RGB 흐름 제외). 원본 = configs/b200-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaSideL_s2_768.yaml.
 #   바뀐 변수 = MODEL.SGA.APPLY_MODALS ['lidar', 'event', 'radar'] 하나(RGB 흐름에는 어댑터를 걸지 않는다). 부수 = SAVE_DIR.
 #   무엇을 보는가: 전 센서 S 가 정상 입력에서 단일 패스보다 낮은 원인이 RGB 흐름에 건 어댑터인가.
 # [2026-12-14 manager · user 'muses 벤치를 돌려서 결과를 내야' → 'SGA S팔 ViT-L'] 원본 = configs/amphibious-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepass_s2_768.yaml(단일 패스 ViT-L MUSES s2, 공식 test 80.201). 바뀐 변수 = MODEL.SGA 블록 추가(DELIVER DRN-261214-02 S 팔과 같은 값). 부수 = DATASET.ROOT·TEST.FILE(B200)·SAVE_DIR.
