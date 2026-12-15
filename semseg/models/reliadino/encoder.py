@@ -610,6 +610,9 @@ class FrozenViTEncoder(nn.Module):
         # [SGA] 실행 중 어댑터를 건너뛸 센서 인덱스 집합(분석 토글용). 비어 있으면
         # 동작이 지금과 완전히 같다. module_ablation 의 sga_off_* 가 일시로 채운다.
         self._sga_skip_modal = frozenset()
+        # [SGA] 실행 중 어댑터를 건너뛸 삽입 지점(슬롯 인덱스) 집합(분석 토글용).
+        # 비어 있으면 동작 불변. module_ablation 의 sga_off_p*·sga_off_mid 가 채운다.
+        self._sga_skip_point = frozenset()
         self._sga_guidance = None
         self._sga_modality = 0        # forward 가 센서 인덱스를 심는다(hook 이 읽음)
         self._cur_hw = None           # forward 가 토큰 격자 (h,w) 를 심는다
@@ -635,7 +638,8 @@ class FrozenViTEncoder(nn.Module):
         def hook(_module, _inp, out):
             t = out[0] if isinstance(out, tuple) else out
             if (self.sga is not None and self._sga_placement == 'inblock'
-                    and self._sga_modality not in self._sga_skip_modal):
+                    and self._sga_modality not in self._sga_skip_modal
+                    and slot not in self._sga_skip_point):
                 # [SGA] inblock: 블록 출력의 패치 토큰에 어댑터 잔차를 더해 **반환값으로**
                 # 블록 출력을 바꾼다(다음 블록이 고친 특징을 본다). _tap_buf 에는 고친
                 # 출력을 담는다. prefix(cls/register) 토큰은 건드리지 않는다.
@@ -796,9 +800,11 @@ class FrozenViTEncoder(nn.Module):
             if (self.sga is not None and self._sga_placement == 'taps'
                     and modality_idx not in self._sga_skip_modal):
                 # [SGA] taps: 블록 출력은 바꾸지 않고 last_taps 사본에만 적용한다
-                # (백본 안 계산·최종 토큰은 off 와 같다).
+                # (백본 안 계산·최종 토큰은 off 와 같다). 건너뛴 지점의 탭은
+                # 어댑터를 붙이지 않고 그대로 둔다.
                 self.last_taps = [
-                    self.sga.apply(m, modality_idx, j, self._sga_guidance)
+                    m if j in self._sga_skip_point
+                    else self.sga.apply(m, modality_idx, j, self._sga_guidance)
                     for j, m in enumerate(self.last_taps)]
         self._tap_buf.clear()
         if tokens.dim() == 4:  # some timm models return NHWC maps with dynamic_img_size

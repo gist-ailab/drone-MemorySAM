@@ -505,6 +505,85 @@ def test_side_private_partial():
     print("  [PASS] side_private + 일부 센서: 오류 없이 실행·센서0 불변·적용 센서 변화")
 
 
+def test_runtime_skip_point():
+    """15. 실행 중 지점 건너뛰기: 전 센서 SGA(side/offsets)에서 _sga_skip_point 로
+    삽입 지점(탭 슬롯)을 골라 끈다. inblock={0,1,2,3}→모든 센서의 출력·탭이 SGA 없음과
+    정확히 같고, {3}→탭 0·1·2 불변·탭3·출력 변화, {0}→탭0=SGA없음·출력 변화,
+    frozenset()→건너뛰기 전으로 복귀. taps={1}→탭1=SGA없음·탭 0·2·3·출력 불변."""
+    n = 4
+    for place in PLACEMENTS:
+        enc = make_encoder(n=n); spm = make_spm(n); xs = inputs(n)
+        enc.eval()
+        with torch.no_grad():
+            ref_outs, ref_taps = run_encoder(enc, spm, xs, uses_stem=False)      # SGA 없음
+        sga = make_sga(n, 'side', 'offsets', enc.embed_dim).eval()
+        randomize_U(sga); randomize_P(sga)
+        enc.set_sga(sga, place)
+        with torch.no_grad():
+            base_outs, base_taps = run_encoder(enc, spm, xs, uses_stem=True)      # 건너뛰기 전
+
+        def _d(a, b):
+            return (a - b).abs().max().item()
+
+        if place == 'inblock':
+            # 전 지점 끔 → 모든 센서의 출력·탭이 SGA 없음과 정확히 같다.
+            enc._sga_skip_point = frozenset({0, 1, 2, 3})
+            with torch.no_grad():
+                outs, taps = run_encoder(enc, spm, xs, uses_stem=True)
+            for i in range(n):
+                assert _d(ref_outs[i], outs[i]) == 0.0, \
+                    f"inblock 전 지점: 센서{i} 출력이 SGA 없음과 다르다"
+                for j in range(4):
+                    assert _d(ref_taps[i][j], taps[i][j]) == 0.0, \
+                        f"inblock 전 지점: 센서{i} 탭{j} 이 SGA 없음과 다르다"
+            # 마지막만 끔 → 탭 0·1·2 는 건너뛰기 전과 같고 탭 3·최종 출력은 다르다.
+            enc._sga_skip_point = frozenset({3})
+            with torch.no_grad():
+                outs, taps = run_encoder(enc, spm, xs, uses_stem=True)
+            for i in range(n):
+                for j in range(3):
+                    assert _d(base_taps[i][j], taps[i][j]) == 0.0, \
+                        f"inblock {{3}}: 센서{i} 탭{j} 이 건너뛰기 전과 다르다"
+                assert _d(base_taps[i][3], taps[i][3]) > 1e-6, \
+                    f"inblock {{3}}: 센서{i} 탭3 이 건너뛰기 전과 같다"
+                assert _d(base_outs[i], outs[i]) > 1e-6, \
+                    f"inblock {{3}}: 센서{i} 최종 출력이 건너뛰기 전과 같다"
+            # 첫 지점만 끔 → 탭 0 은 SGA 없음과 같고 최종 출력은 건너뛰기 전과 다르다.
+            enc._sga_skip_point = frozenset({0})
+            with torch.no_grad():
+                outs, taps = run_encoder(enc, spm, xs, uses_stem=True)
+            for i in range(n):
+                assert _d(ref_taps[i][0], taps[i][0]) == 0.0, \
+                    f"inblock {{0}}: 센서{i} 탭0 이 SGA 없음과 다르다"
+                assert _d(base_outs[i], outs[i]) > 1e-6, \
+                    f"inblock {{0}}: 센서{i} 최종 출력이 건너뛰기 전과 같다"
+        else:   # taps: 최종 출력은 건너뛰기 전과 정확히 같다(배치가 출력을 안 바꾼다).
+            enc._sga_skip_point = frozenset({1})
+            with torch.no_grad():
+                outs, taps = run_encoder(enc, spm, xs, uses_stem=True)
+            for i in range(n):
+                assert _d(ref_taps[i][1], taps[i][1]) == 0.0, \
+                    f"taps {{1}}: 센서{i} 탭1 이 SGA 없음과 다르다"
+                for j in (0, 2, 3):
+                    assert _d(base_taps[i][j], taps[i][j]) == 0.0, \
+                        f"taps {{1}}: 센서{i} 탭{j} 이 건너뛰기 전과 다르다"
+                assert _d(base_outs[i], outs[i]) == 0.0, \
+                    f"taps {{1}}: 센서{i} 최종 출력이 건너뛰기 전과 다르다"
+        # frozenset() 복귀 → 건너뛰기 전의 출력·탭으로 정확히 돌아온다.
+        enc._sga_skip_point = frozenset()
+        with torch.no_grad():
+            back_outs, back_taps = run_encoder(enc, spm, xs, uses_stem=True)
+        for i in range(n):
+            assert _d(base_outs[i], back_outs[i]) == 0.0, \
+                f"{place}: 복귀 후 센서{i} 출력이 건너뛰기 전과 다르다"
+            for j in range(4):
+                assert _d(base_taps[i][j], back_taps[i][j]) == 0.0, \
+                    f"{place}: 복귀 후 센서{i} 탭{j} 이 건너뛰기 전과 다르다"
+        enc.sga = None
+    print("  [PASS] 실행 중 지점 건너뛰기: inblock 전지점=SGA없음·{3}/{0} 지점별·복귀 원복, "
+          "taps {1}=탭만 끔·출력 불변")
+
+
 def main():
     torch.set_num_threads(1)
     print("[SGA SMOKE]")
@@ -522,6 +601,7 @@ def main():
     test_apply_partial()
     test_runtime_skip()
     test_side_private_partial()
+    test_runtime_skip_point()
     print("ALL PASS")
     return 0
 

@@ -222,6 +222,26 @@ def make_toggles(core):
         if len(_modal_names) > 1:
             # 첫 센서(인덱스 0)를 뺀 나머지 전부를 끈다(보조 센서 전체 기여 측정).
             T['sga_off_aux'] = _make_skip(set(range(1, len(_modal_names))))
+        # [SGA] 지점별 실행-중 건너뛰기 토글(분석용). _enc._sga_skip_point 에 삽입
+        # 지점(탭 슬롯 인덱스)을 넣어 그 지점의 잔차만 끈다. restore 는 원래 집합으로
+        # 되돌린다. 센서용 _make_skip 과 같은 모양의 helper 를 쓴다.
+        _n_points = len(_enc.tap_layers)
+
+        def _make_skip_point(idxset):
+            def _apply():
+                saved = _enc._sga_skip_point
+                _enc._sga_skip_point = frozenset(set(saved) | set(idxset))
+
+                def restore():
+                    _enc._sga_skip_point = saved
+                return restore
+            return _apply
+
+        for _k in range(_n_points):
+            T[f'sga_off_p{_k}'] = _make_skip_point({_k})
+        if _n_points > 1:
+            # 마지막 지점을 뺀 나머지 전부를 끈다(마지막 지점만 남긴다).
+            T['sga_off_mid'] = _make_skip_point(set(range(_n_points - 1)))
     return T
 
 

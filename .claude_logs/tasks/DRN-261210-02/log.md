@@ -59,3 +59,10 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - E1 설정 초안(미등록): `configs/b200-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaAuxL_s2_768.yaml`. 전 센서판과 yaml 차이는 `MODEL.SGA.APPLY_MODALS` 와 `SAVE_DIR` 뿐이다. 경로는 B200 기준이라 배치할 서버에 맞게 파생해야 한다.
 - 확인하지 못한 것: GPU 에서의 실행. CPU 학습 루프는 작업 머신의 부하로 제한 시간 안에 첫 step 을 넘기지 못해 다시 돌리는 중이다(모델 생성 로그와 한 step 의 forward · backward 는 확인).
 - 추가(2026-12-15, 같은 날 뒤): CPU 학습 루프를 제한 시간을 늘려 다시 돌렸다. RGB 를 뺀 설정(DELIVER ViT-B, 256 크롭, `APPLY_MODALS: [depth, event, lidar]`)으로 13 step 을 오류 없이 지났고 loss 는 14.09 → 14.24 로 유한하다. 로그의 `[SGA] … params=896,992 apply=depth,event,lidar` 와 `total_trainable=53,463,359` 는 예상값과 같다. GPU 실행은 여전히 미확인이다.
+
+## 2026-12-16 삽입 지점별 분석 토글 (작성 = 워커 glmcode, 검수 = 세션 "mmsam | manuscript discussion")
+
+- 계기: MUSES 에서 RGB 흐름의 어댑터를 빼도 정상 입력 손실이 그대로였다(DRN-261215-02 공식 val 81.35, 전 센서 S 81.33, 단일 패스 82.06, manager 보고). 손실이 네 삽입 지점 가운데 어디에서 생기는지 학습 없이 보려는 것이다. user 지시(2026-12-16): "지점별 확인 코드 준비하고 monitoring에 보내줘".
+- 추가한 것: 인코더의 실행 중 건너뛰기 집합 `_sga_skip_point`(삽입 지점의 슬롯 인덱스), `tools/module_ablation.py` 의 토글 `sga_off_p0` … `sga_off_p3`(그 지점 하나만 끔)과 `sga_off_mid`(마지막 지점만 남기고 나머지를 끔). 지점 0 ~ 3 은 ViT-L 의 블록 6 · 12 · 18 · 24, ViT-B 의 블록 3 · 6 · 9 · 12 뒤다. 학습에 쓰는 옵션이 아니고 파라미터와 state_dict 는 바뀌지 않는다.
+- 확인(모두 CPU): `tools/smoke_sga.py` 15항목 통과(신규: 실행 중 지점 건너뛰기), 평가 하네스 가드 통과, 세 팔과 기준 모델의 state_dict 해시가 변경 전과 같다. 실제 모델(ViT-B)에서 다섯 토글이 등록되고, 네 지점을 모두 건너뛰면 인코더 출력과 최종 로짓이 어댑터 없는 기준 모델과 정확히 같으며, 토글마다 복원 뒤 켠 상태로 정확히 돌아온다.
+- 읽는 법: 함께 학습된 모델이라 지점 하나를 끄면 보통 점수가 내려간다. 껐는데도 센서가 모두 있는 입력의 점수가 오를 때만 그 지점이 손실을 만든다는 근거가 된다.
