@@ -7,6 +7,16 @@ period: 2026-07-01 ~ 2026-12-31
 > **역할**: 2026 하반기(2026-07-01~) 역시간순 진행 로그. **새 진행 엔트리는 이 파일 최상단(이 안내 블록 바로 아래)에 추가**한다.
 > 현재 상태는 [current.md](current.md), 2026-06-30 이전 이력은 [history-2026H1.md](history-2026H1.md) 참조.
 
+## 2026-12-16 — 구조 안내 어댑터(SGA): RGB 제외판 기각, 진단 정리, 센서별 안내 판 구현·등록 (세션 "mmsam | manuscript discussion", method)
+- user 가 이 세션을 method 로 지정했다("너가 메소드 세션이야 너가 하면 되"). `meta/roles.md` 에 반영.
+- 판정: DRN-261215-02(어댑터를 RGB 흐름에서 뺀 판, MUSES ViT-L s2) = reject. 사전 기각 기준 해당(공식 val 81.35 ≤ 81.5). 근거 `tasks/DRN-261215-02/analysis.md`.
+- 진단(manager 측정): 센서가 모두 있는 MUSES 입력에서는 어댑터를 전부 끄거나 지점 하나만 꺼도 예측이 그대로다(|Δ| ≤ 0.19, 일치 0.99 이상). 정상 입력 손실은 함께 학습된 가중치에 있고, 결측 이득은 RGB 흐름에 건 어댑터에서 나온다. DELIVER ViT-L 3시드의 test 평균 차이는 +0.03 이다(DRN-261214-02, 판정 전).
+- 구현(develop 97cdb1d): `MODEL.SGA.OFFSET_HEAD`(오프셋·변조 머리를 센서별로) · `GUIDE_WEIGHTS` · `GUIDE_CONTRAST`(센서별 국소 대비를 머리 입력으로). 측정기 `tools/probe_sensor_reliance.py` 에 센서별 안내·안내 반응 행렬. 기본 설정의 state_dict 는 변경 전과 같다.
+- 사전 측정(CPU, 학습된 stem): 구조 특징을 섞는 센서 선택 무게는 약한 센서를 알려 주지 못한다(DELIVER ViT-L s902 의 c3 에서 depth 0.98, depth 를 0 으로 채워도 0.95). 국소 대비는 0 으로 채운 센서·영역에서 −1 이 된다. 초안의 "변조의 센서 축 정규화"는 어댑터 안의 정규화가 효과를 지워 넣지 않았다. 근거 `tasks/DRN-261216-02/plan.md` 3절.
+- 등록: DRN-261216-02(센서별 머리 + 국소 대비 입력, MUSES 4센서 ViT-L s2, queued). manager 가 drone-demo 대기열에 넣었다(DRN-261216-01 평가와 RGB 입력 0 진단 뒤).
+- 넘긴 inbox: manager `20261216-150516-launch_request-fb5c9d93`, notion `20261216-150543-notion_sync-edc1f0a9`. 닫은 inbox: method `20261216-133425-request-c6848a6f`.
+- 문헌 확인: FuseAdapt(arXiv 2610.21779) Figure 2(a) "Semantic Anchor-Guided"는 그 논문의 제안이 아니라 기존 방법(Any2Seg, text embedding 기준점 정렬)의 도식이다. 그 논문의 제안은 FFN 저랭크 잔차의 라우팅 교환과 PMM(가린 센서의 표현을 보이는 센서에서 예측하는 학습 전용 목표)이다.
+
 ## 2026-10-22 — ReliaDINO RGB 단일 모달 항등 융합 수정
 - `semseg/models/reliadino/fusion.py`에서 단일 센서의 교차주의·veto·라우터를 우회하고 `feats[0]`을 반환한다. 4모달 계산은 빈 `others`·veto 조건 가드 외에 그대로 유지한다.
 - CPU 스모크 `tools/smoke_fusion_single_modal.py`: E1 기반 단일 모달 eval 출력·train 역전파/LoRA gradient 및 4모달 eval 확인. 지정 명령에서 `SMOKE OK`.
