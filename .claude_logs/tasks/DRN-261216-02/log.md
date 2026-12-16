@@ -13,3 +13,9 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 초안에서 바꾼 두 가지와 근거(측정)는 plan.md 3절: 약한 센서 신호로 센서 선택 무게 대신 국소 대비를 쓴다, 변조의 센서 축 정규화는 넣지 않는다.
 - 등록: `lab-plan add` → DRN-261216-02. 중복 확인 키워드: per_sensor, 센서별 오프셋, OFFSET_HEAD, sensor_softmax, 센서 간 합의, 센서별 안내, 변조 정규화, 국소 대비, GUIDE_CONTRAST, 센서별 머리, 신뢰도 입력(유사 항목 없음. `contrast` 는 무관한 기준선 항목 하나만 걸림).
 - 확인하지 못한 것: GPU 실행(bf16 autocast 와 변형 합성곱은 CPU 에서만 확인).
+
+## 2026-12-17 기준값의 해상도 불일치 발견 (결과 전)
+
+- manager 보고: 23:16 기동, `[SGA] … params=1,782,308 apply=img,lidar,event,radar offset_head=per_sensor guide_weights=False guide_contrast=True`, `total_trainable=75,745,153`, 오류 없이 진행(05:50 에 epoch 35/40). GPU 에서의 실행이 확인됐다.
+- DRN-261216-01(RGB 전용판) 결과를 받아 근거 문서를 썼다(`tasks/DRN-261216-01/analysis.md`). 그 과정에서 전 센서 공유 안내판의 결측 값이 1024, 나머지 판은 1536 에서 잰 값임을 확인했다. 이 항목의 기준값도 영향을 받아 plan.md 정정 절에 같은 해상도 규칙을 적고 `lab-plan edit` 로 남겼다.
+- 추가한 도구 옵션: `tools/module_ablation.py --zero-modals <센서 이름>`(고른 센서의 입력을 0 으로 채운 채 base 와 토글을 돌린다). 새 인자를 주지 않으면 출력이 변경 전과 같다(같은 체크포인트로 JSON 대조).

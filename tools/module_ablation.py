@@ -38,6 +38,7 @@ import torch.nn.functional as F
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import val as V
+from tools.missing_modality_eval import zero_fill  # 결측 평가와 같은 0-채움 입력 공간
 
 WR = 256
 
@@ -262,6 +263,10 @@ def main():
     ap.add_argument('--toggles', default='rbma_off,router_off,ctd_off,sdc_off,temp_off,cons_off,amf_uniform')
     ap.add_argument('--gpu', default='0')
     ap.add_argument('--out', required=True)
+    ap.add_argument('--zero-modals', default='',
+                    help='쉼표로 구분한 센서 이름 — 이 센서들의 입력을 0 으로 채운 채 base 와 모든 '
+                         'toggle 을 돌린다(결측 조합에서 모듈 기여를 볼 때). 이름은 DATASET.MODALS 에 '
+                         '있어야 한다. 주지 않으면 동작이 이전과 같다.')
     ap.add_argument('--viz-num', type=int, default=0,
                     help='condition당 N장: toggle 전후 비교 패널 저장 (RGB/GT/pred_base/pred_off/불일치맵)')
     args = ap.parse_args()
@@ -277,6 +282,12 @@ def main():
         ds_cfg['ROOT'] = args.dataset_root
     if isinstance(ds_cfg.get('PHYSAUG'), dict):
         ds_cfg['PHYSAUG']['ENABLE'] = False
+    _modals = list(ds_cfg.get('MODALS', []))
+    zero_names = [z.strip() for z in args.zero_modals.split(',') if z.strip()]
+    _bad = [z for z in zero_names if z not in _modals]
+    if _bad:
+        ap.error(f"--zero-modals 이름 {_bad} 이(가) DATASET.MODALS {_modals} 에 없다")
+    zero_idx = [_modals.index(z) for z in zero_names]
     device = torch.device(cfg['DEVICE'])
     V.setup_cudnn()
     isz = cfg.get('TEST', {}).get('IMAGE_SIZE', cfg['EVAL']['IMAGE_SIZE'])
@@ -291,6 +302,9 @@ def main():
     skipped = [t for t in req if t not in toggles]
     report = {'model': Path(args.model_path).stem, 'toggles_available': avail,
               'toggles_skipped_no_attr': skipped, 'conditions': {}}
+    if zero_names:
+        report['zero_modals'] = zero_names
+        print(f"[module_ablation] zero modals={zero_names}")
     print(f"[module_ablation] available={avail} skipped={skipped}")
 
     for cond in [c.strip() for c in args.conditions.split(',') if c.strip()]:
@@ -307,6 +321,8 @@ def main():
             _s = dataset[idx]
             images, label = _s[0], _s[1]
             imgs = [im.unsqueeze(0).to(device) for im in images]
+            if zero_idx:
+                imgs = zero_fill(imgs, zero_idx)   # base 와 모든 toggle 이 같은 0-채움 입력을 쓴다
             gt = rs_nn(torch.as_tensor(np.asarray(label)).to(device), WR).cpu().numpy()
             valid = gt != ign
             with torch.no_grad():
@@ -381,6 +397,8 @@ def main():
     lines = [f"# Module ablation (A/B) — `{report['model']}`",
              "- `miou_delta_when_off` **+면 모듈이 기여** (끄니 하락). `pred_agreement`≈1 &"
              " `feat_cos`≈1이면 모듈이 사실상 no-op (ISSUE-022류 죽은 모듈 감지).", ""]
+    if zero_names:
+        lines.insert(1, f"- zero modals: {', '.join(zero_names)} (이 센서들의 입력을 0 으로 채운 채 측정)")
     for cond, cd in report['conditions'].items():
         lines += [f"## {cond} (n={cd['n']}, base mIoU {cd['base_miou']})",
                   "| toggle | ΔmIoU(off) | feat cos | feat shift | pred agree | top class Δ |",
