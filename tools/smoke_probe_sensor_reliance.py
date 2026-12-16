@@ -3,8 +3,8 @@
 
 실제 모델·데이터 없이 가짜 모듈로 probe_one 과 누적·파생 계산을 검증한다. 가짜
 인코더는 입력에만 의존하거나(누출 0) 다른 센서를 섞도록(누출>0) 만들어, 무게 비·
-누출 행렬·측정 불가 처리·JSON 직렬화·hook 제거를 전부 확인하고 마지막에 ALL PASS 를
-찍는다.
+누출 행렬·센서별 안내·측정 불가 처리·JSON 직렬화·hook 제거를 확인하고 마지막에
+ALL PASS 를 찍는다.
 
 실행:
   PYTHONPATH=semseg/models/sam2:. python tools/smoke_probe_sensor_reliance.py
@@ -37,6 +37,18 @@ class _Stash:
         self._last_offset_absmean = None
 
 
+class _GuidanceStash(_Stash):
+    """센서 공유·센서별·손상 반응 안내 stash 를 흉내 낸다."""
+
+    def __init__(self, M, mode):
+        super().__init__()
+        self.apply_indices = tuple(range(M))
+        self.offset_head = "shared" if mode == "shared" else "per_sensor"
+        self.stash_guidance = False
+        self._last_om = None
+        self.mode = mode
+
+
 class OwnInputEncoder(nn.Module):
     """forward(x, modality_idx) 가 x 에만 의존한다(누출 0 을 만든다)."""
 
@@ -46,6 +58,14 @@ class OwnInputEncoder(nn.Module):
 
     def forward(self, x, modality_idx):
         return x * 2.0
+
+
+class NoSgaEncoder(OwnInputEncoder):
+    """SGA 가 없는 인코더."""
+
+    def __init__(self):
+        super().__init__()
+        del self.sga
 
 
 class MixingEncoder(nn.Module):
@@ -102,13 +122,34 @@ class FakeModel:
         if self.fill_stash:
             self.hires._last_stem_sel = [w4.clone() for _ in range(4)]
             self.hires._last_tap_attn = w.view(1, 1, self.M).expand(5, 1, self.M).contiguous()
-            self.encoder.sga._last_sel = [w4.clone() for _ in range(3)]
-            self.encoder.sga._last_offset_absmean = [float(s), float(s) * 0.5, None, float(s) * 2.0]
+            if hasattr(self.encoder, "sga"):
+                self.encoder.sga._last_sel = [w4.clone() for _ in range(3)]
+                self.encoder.sga._last_offset_absmean = [float(s), float(s) * 0.5, None, float(s) * 2.0]
         else:
             self.hires._last_stem_sel = None
             self.hires._last_tap_attn = None
-            self.encoder.sga._last_sel = None
-            self.encoder.sga._last_offset_absmean = None
+            if hasattr(self.encoder, "sga"):
+                self.encoder.sga._last_sel = None
+                self.encoder.sga._last_offset_absmean = None
+        sga = getattr(self.encoder, "sga", None)
+        if isinstance(sga, _GuidanceStash):
+            sga._last_om = None
+            if sga.stash_guidance:
+                changed = bool(torch.count_nonzero(inputs[0]) == 0)
+                sga._last_om = {}
+                for sensor in sga.apply_indices:
+                    for k in range(4):
+                        off = (1.0 if sga.mode in ("shared", "responsive", "incomplete")
+                               else float(sensor + 1))
+                        if sga.mode == "responsive" and changed and sensor == 1:
+                            off += 1.0
+                        om = torch.empty(1, 27, 2, 2)
+                        om[:, :18] = off
+                        om[:, 18:] = (0.5 if sga.mode == "responsive" and changed
+                                      and sensor == 1 else 0.0)
+                        sga._last_om[sensor, k] = om
+                if sga.mode == "incomplete":
+                    del sga._last_om[sga.apply_indices[-1], 3]
         return (feats, None)
 
 
@@ -122,7 +163,9 @@ def make_inputs(M, seed):
 
 def run_probe(model, core, modal_names, n_imgs=3, rmm_ratio=0.5, seed=0):
     gen = torch.Generator(device="cpu").manual_seed(seed)
-    acc = P.Accumulator(modal_names, core.hires.modal_indices)
+    sga = getattr(core.encoder, "sga", None)
+    acc = P.Accumulator(modal_names, core.hires.modal_indices,
+                        getattr(sga, "apply_indices", ()))
     last = None
     for k in range(n_imgs):
         base = make_inputs(len(modal_names), seed + 100 + k)
@@ -136,6 +179,19 @@ def check(label, cond):
     print(f"[{status}] {label}")
     if not cond:
         raise AssertionError(label)
+
+
+def smoke_meta(acc, modal_names, sga=None):
+    return {
+        "cfg": "smoke.yaml", "model_path": "smoke.pth", "ckpt_md5": "0" * 32,
+        "split": "val", "has_gt": True, "n_images": acc.n_images,
+        "picked_indices": list(range(acc.n_images)), "modal_names": modal_names,
+        "modal_indices": list(acc.modal_indices),
+        "sga_apply_modals": acc.sga_apply_modals,
+        "sga_offset_head": getattr(sga, "offset_head", None),
+        "rmm_ratio": 0.5, "seed": 0,
+        "availability": acc.availability(), "encoder_calls": acc.encoder_calls(),
+    }
 
 
 # ===========================================================================
@@ -175,14 +231,7 @@ def main():
           len(enc._forward_hooks) == 0)
 
     # --- 6: write_outputs JSON 이 NaN 없이 읽힘 ----------------------------
-    meta = {
-        "cfg": "smoke.yaml", "model_path": "smoke.pth", "ckpt_md5": "0" * 32,
-        "split": "val", "has_gt": True, "n_images": acc.n_images,
-        "picked_indices": [0, 1, 2], "modal_names": modal_names,
-        "modal_indices": list(core.hires.modal_indices),
-        "rmm_ratio": 0.5, "seed": 0,
-        "availability": acc.availability(), "encoder_calls": acc.encoder_calls(),
-    }
+    meta = smoke_meta(acc, modal_names, enc.sga)
     with tempfile.TemporaryDirectory() as td:
         P.write_outputs(td, meta, acc)
         jpath = Path(td) / "probe_sensor_reliance.json"
@@ -228,6 +277,75 @@ def main():
           any("측정 불가" in (r or "") for r in last4["leak_reason"].values()))
     check("5. 호출 수 불일치여도 무게 측정은 계속됨",
           d4["weight_ratio"]["stem_sel"] is not None)
+
+    # --- 8: 공유 안내는 퍼짐 0, 센서별 안내는 퍼짐 > 0 --------------------
+    shared_enc = OwnInputEncoder()
+    shared_enc.sga = _GuidanceStash(M, "shared")
+    shared_model = FakeModel(M, shared_enc)
+    shared_acc, shared_last = run_probe(shared_model, shared_model, modal_names)
+    check("8. 공유 안내의 센서 간 퍼짐은 0",
+          np.array_equal(shared_acc.mean("sga_guide_spread", "clean"), np.zeros(4)))
+    check("8. 측정 뒤 stash_guidance 원래 값 복구",
+          shared_enc.sga.stash_guidance is False)
+    check("8. clean 안내 반응은 None",
+          shared_last["sga_guide_resp_off"]["clean"] is None)
+
+    distinct_enc = OwnInputEncoder()
+    distinct_enc.sga = _GuidanceStash(M, "distinct")
+    distinct_model = FakeModel(M, distinct_enc)
+    distinct_acc, _ = run_probe(distinct_model, distinct_model, modal_names)
+    check("8. 센서별 안내의 센서 간 퍼짐은 양수",
+          np.all(distinct_acc.mean("sga_guide_spread", "clean") > 0))
+    check("8. 센서 축·머리 종류 설정",
+          distinct_acc.sga_apply_modals == modal_names and
+          distinct_enc.sga.offset_head == "per_sensor")
+
+    # --- 9: rgb 손상 시 event 안내만 바뀐다 ------------------------------
+    response_enc = OwnInputEncoder()
+    response_enc.sga = _GuidanceStash(M, "responsive")
+    response_model = FakeModel(M, response_enc)
+    response_acc, response_last = run_probe(response_model, response_model, modal_names)
+    resp = response_acc.mean("sga_guide_resp_off", "zero_rgb")
+    check("9. 손상 조건의 event 안내 반응만 양수",
+          resp[1] > 0 and resp[0] == 0 and resp[2] == 0)
+    mod_resp = response_acc.mean("sga_guide_resp_mod", "zero_rgb")
+    check("9. 손상 조건의 event 변조 반응만 양수",
+          mod_resp[1] > 0 and mod_resp[0] == 0 and mod_resp[2] == 0)
+    check("9. 조건별 안내 통계 모양",
+          response_last["sga_guide_off"]["clean"].shape == (M, 4) and
+          response_last["sga_guide_mod"]["clean"].shape == (M, 4))
+    with tempfile.TemporaryDirectory() as td:
+        P.write_outputs(td, smoke_meta(response_acc, modal_names, response_enc.sga), response_acc)
+        report = (Path(td) / "summary.md").read_text(encoding="utf-8")
+        loaded = json.loads((Path(td) / "probe_sensor_reliance.json").read_text(encoding="utf-8"))
+        check("9. 안내 표·반응 표가 보고서에 있음",
+              "## 4. SGA 센서별 안내" in report and "## 5. 안내 반응" in report and
+              "| rgb | event | lidar |" in report)
+        check("9. JSON 안내값과 메타데이터 기록",
+              loaded["meta"]["sga_apply_modals"] == modal_names and
+              loaded["meta"]["sga_offset_head"] == "per_sensor" and
+              loaded["conditions"]["zero_rgb"]["sga_guide_resp_off"][1] > 0)
+
+    # --- 10: 옛 SGA·SGA 없음·불완전 stash 는 측정 불가 -------------------
+    incomplete_enc = OwnInputEncoder()
+    incomplete_enc.sga = _GuidanceStash(M, "incomplete")
+    incomplete_model = FakeModel(M, incomplete_enc)
+    incomplete_acc, _ = run_probe(incomplete_model, incomplete_model, modal_names)
+    check("10. 불완전한 om stash 는 측정 불가",
+          all(incomplete_acc.mean(m, "clean") is None for m in P.Accumulator._GUIDES))
+    for label, old_model in (("옛 SGA", model),
+                             ("SGA 없음", FakeModel(M, NoSgaEncoder()))):
+        old_acc, old_last = run_probe(old_model, old_model, modal_names)
+        check(f"10. {label} 새 측정 None",
+              all(old_last[m]["clean"] is None and old_acc.mean(m, "clean") is None
+                  for m in P.Accumulator._GUIDES))
+        with tempfile.TemporaryDirectory() as td:
+            P.write_outputs(td, smoke_meta(old_acc, modal_names,
+                                           getattr(old_model.encoder, "sga", None)), old_acc)
+            report = (Path(td) / "summary.md").read_text(encoding="utf-8")
+            check(f"10. {label} 보고서에 해당 없음",
+                  "## 4. SGA 센서별 안내 (정상 입력)\n\n### 오프셋 절댓값 평균\n\n해당 없음"
+                  in report and "#### 오프셋 반응\n\n해당 없음" in report)
 
     print("\nALL PASS")
 

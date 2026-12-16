@@ -52,12 +52,15 @@ def make_spm(n, seed=1):
                         norm='gn', modal_indices=tuple(range(n)), sensor_select=False)
 
 
-def make_sga(n, guide, pass_mode, embed_dim, seed=2, apply_indices=None):
+def make_sga(n, guide, pass_mode, embed_dim, seed=2, apply_indices=None,
+             offset_head='shared', guide_weights=False, guide_contrast=False):
     torch.manual_seed(seed)
     return StructureGuidedAdapter(
         num_modalities=n, embed_dim=embed_dim, bottleneck_dim=SGA_DIM,
         struct_dim=SGA_SDIM, guide=guide, pass_mode=pass_mode, hires_dim=HDIM,
-        modal_indices=tuple(range(n)), apply_indices=apply_indices)
+        modal_indices=tuple(range(n)), apply_indices=apply_indices,
+        offset_head=offset_head, guide_weights=guide_weights,
+        guide_contrast=guide_contrast)
 
 
 def inputs(n, S=128, seed=1234):
@@ -584,6 +587,463 @@ def test_runtime_skip_point():
           "taps {1}=탭만 끔·출력 불변")
 
 
+def _randomize_sensor_heads(sga):
+    with torch.no_grad():
+        for per_sensor in sga.P:
+            for conv in per_sensor:
+                conv.weight.normal_(std=0.1)
+                conv.bias.normal_(std=0.1)
+
+
+def test_head_default_equivalence():
+    a = make_sga(3, 'side', 'offsets', 16).state_dict()
+    b = make_sga(3, 'side', 'offsets', 16,
+                 offset_head='shared', guide_weights=False).state_dict()
+    assert a.keys() == b.keys(), "기본 머리 옵션 명시 후 state_dict 키가 달라졌다"
+    for name in a:
+        assert torch.equal(a[name], b[name]), f"기본 머리 옵션 명시 후 {name} 값이 달라졌다"
+    print("  [PASS] 머리 기본값 등가: 명시·생략 시 state_dict 키·값 동일")
+
+
+def test_per_sensor_structure():
+    n = 3
+    sga = make_sga(n, 'side', 'offsets', 16, offset_head='per_sensor')
+    sd = sga.state_dict()
+    head_keys = [key for key in sd if key.startswith('P.') and key.endswith('.weight')]
+    assert len(head_keys) == n * 4, f"센서 전용 머리 수가 {n * 4}개가 아니다"
+    assert all(f'P.{s}.{k}.weight' in sd for s in range(n) for k in range(4)), \
+        "센서 전용 머리 키가 빠졌다"
+    assert not any(f'P.{k}.weight' in sd for k in range(4)), "공유 머리 키가 남았다"
+    for per_sensor in sga.P:
+        for conv in per_sensor:
+            assert torch.count_nonzero(conv.weight) == 0 and torch.count_nonzero(conv.bias) == 0, \
+                "센서 전용 머리가 0 초기화되지 않았다"
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    partial = make_sga(n, 'side', 'offsets', enc.embed_dim, apply_indices=(1, 2),
+                       offset_head='per_sensor').eval()
+    assert not any(key.startswith('P.0.') for key in partial.state_dict()), \
+        "미적용 센서의 머리 파라미터가 남았다"
+    enc.set_sga(partial, 'inblock')
+    enc.eval()
+    with torch.no_grad():
+        outs, _ = run_encoder(enc, spm, inputs(n), uses_stem=True)
+    assert len(outs) == n and all(torch.isfinite(o).all() for o in outs), \
+        "일부 센서 적용 시 forward 가 실패했다"
+    print("  [PASS] 센서 전용 머리 구조: n×4 키·0 초기화·미적용 센서 키 없음·forward 성공")
+
+
+def test_per_sensor_init_equivalence():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    xs = inputs(n)
+    enc.eval()
+    for use_weights in (False, True):
+        shared = make_sga(n, 'side', 'offsets', enc.embed_dim).eval()
+        private = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                           offset_head='per_sensor', guide_weights=use_weights).eval()
+        randomize_U(shared)
+        common = shared.state_dict()
+        with torch.no_grad():
+            for name, param in private.state_dict().items():
+                if not name.startswith('P.'):
+                    param.copy_(common[name])
+        enc.set_sga(shared, 'inblock')
+        with torch.no_grad():
+            base_outs, base_taps = run_encoder(enc, spm, xs, uses_stem=True)
+        enc.set_sga(private, 'inblock')
+        with torch.no_grad():
+            outs, taps = run_encoder(enc, spm, xs, uses_stem=True)
+        assert maxabs(base_outs, outs) <= 1e-6 and taps_maxabs(base_taps, taps) <= 1e-6, \
+            f"센서 전용 초기 등가 실패 (guide_weights={use_weights})"
+    print("  [PASS] 센서 전용 초기 등가: 무게 입력 꺼짐·켜짐 모두 공유 머리 출력·탭과 동일")
+
+
+def test_per_sensor_isolation():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    xs = inputs(n)
+    sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                   offset_head='per_sensor').eval()
+    randomize_U(sga)
+    _randomize_sensor_heads(sga)
+    sga.stash_guidance = True
+    enc.set_sga(sga, 'inblock')
+    enc.eval()
+    with torch.no_grad():
+        before, _ = run_encoder(enc, spm, xs, uses_stem=True)
+    assert any(not torch.equal(sga._last_om[(0, k)], sga._last_om[(1, k)])
+               for k in range(4)), "센서별 머리의 오프셋·변조가 같다"
+    with torch.no_grad():
+        for conv in sga.P[1]:
+            conv.weight.add_(torch.randn_like(conv.weight) * 0.1)
+        after, _ = run_encoder(enc, spm, xs, uses_stem=True)
+    assert torch.equal(before[0], after[0]), "센서 1 머리 변경이 센서 0 출력에 샜다"
+    assert not torch.allclose(before[1], after[1], atol=1e-6), \
+        "센서 1 머리 변경이 자기 출력에 반영되지 않았다"
+    print("  [PASS] 센서 전용 격리: 센서 1 머리 변경 시 자기 출력만 변화·센서별 om 차이")
+
+
+def test_guide_weights():
+    n, C = 2, 16
+    spm = make_spm(n)
+    _levels, pj = spm.forward_with_per_sensor(inputs(n))
+    pj = [[p.detach() for p in level] for level in pj]
+    sga = make_sga(n, 'side', 'offsets', C, guide_weights=True).eval()
+    randomize_U(sga)
+    assert sga.n_weight_ch == 3 * n and all(
+        conv.in_channels == SGA_SDIM + 3 * n for conv in sga.P), \
+        "무게 입력 채널 수가 맞지 않는다"
+    X = torch.randn(1, C, 8, 8)
+
+    def forward():
+        return sga.apply(X, 0, 0, {'pj': pj, 'cache': {}})
+
+    with torch.no_grad():
+        base = forward()
+        sga.P[0].weight[:, SGA_SDIM:].normal_(std=0.1)
+        equal = forward()
+    assert torch.equal(base, equal), "균등 센서 무게의 Wg=0 인데 출력이 변했다"
+    with torch.no_grad():
+        for sel in sga.fold.sel:
+            sel.weight.normal_(std=0.1)
+        unequal = forward()
+        weight_ch = sga.P[0].weight[:, SGA_SDIM:].clone()
+        sga.P[0].weight[:, SGA_SDIM:].zero_()
+        without_weights = forward()
+        sga.P[0].weight[:, SGA_SDIM:].copy_(weight_ch)
+    assert not torch.allclose(unequal, without_weights, atol=1e-6), \
+        "불균등 센서 무게에서 무게 채널 머리 변경이 출력에 반영되지 않았다"
+
+    sga.train()
+    sga.zero_grad(set_to_none=True)
+    forward().sum().backward()
+    assert all(sel.weight.grad is None or torch.count_nonzero(sel.weight.grad) == 0
+               for sel in sga.fold.sel), "detach 된 Wg 가 fold.sel 에 gradient 를 흘렸다"
+    sga.zero_grad(set_to_none=True)
+    with torch.no_grad():
+        sga.P[0].weight[:, :SGA_SDIM].normal_(std=0.1)
+    forward().sum().backward()
+    assert any(_nonzero_grad(sel.weight) for sel in sga.fold.sel), \
+        "S 채널을 켜도 fold.sel gradient 가 0 이다"
+    print("  [PASS] 안내 무게 입력: 채널 수·균등 0·불균등 효과·Wg detach·S gradient 확인")
+
+
+def test_guidance_stash():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    xs = inputs(n)
+    sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                   offset_head='per_sensor', guide_weights=True)
+    enc.set_sga(sga, 'inblock')
+    enc.eval()
+    with torch.no_grad():
+        run_encoder(enc, spm, xs, uses_stem=True)
+    assert sga._last_om is None, "기본 stash_guidance=False 에서 om 이 저장됐다"
+    sga.stash_guidance = True
+    with torch.no_grad():
+        outs, _ = run_encoder(enc, spm, xs, uses_stem=True)
+    assert set(sga._last_om) == {(s, k) for s in range(n) for k in range(4)}, \
+        "평가 om stash 의 센서·지점 키가 맞지 않는다"
+    h, w = outs[0].shape[-2:]
+    assert all(v.shape == (1, 27, h, w) and not v.requires_grad
+               for v in sga._last_om.values()), "om stash 모양 또는 detach 가 맞지 않는다"
+    assert sga._last_sel is not None and len(sga._last_sel) == 3, \
+        "무게 입력에서 평가 sel stash 가 비었다"
+    assert sga._last_offset_absmean is not None and len(sga._last_offset_absmean) == 4, \
+        "무게 입력에서 평가 offset stash 가 비었다"
+    enc.train(); spm.train()
+    run_encoder(enc, spm, xs, uses_stem=True, capture_taps=False)
+    assert sga._last_om is None and sga._last_sel is None and \
+        sga._last_offset_absmean is None, "학습 모드에서 분석 stash 가 채워졌다"
+    print("  [PASS] 안내 stash: 평가에서 om 센서×지점·기존 stash 채움, 기본·학습에서 om 없음")
+
+
+def test_per_sensor_gradient():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    xs = inputs(n)
+    sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                   offset_head='per_sensor', guide_weights=True)
+    randomize_U(sga)
+    _randomize_sensor_heads(sga)
+    with torch.no_grad():
+        for sel in sga.fold.sel:
+            sel.weight.normal_(std=0.1)
+    enc.set_sga(sga, 'inblock')
+    enc.train(); spm.train()
+    enc.zero_grad(set_to_none=True); spm.zero_grad(set_to_none=True)
+    outs, _ = run_encoder(enc, spm, xs, uses_stem=True, capture_taps=False)
+    sum(o.sum() for o in outs).backward()
+    for name, param in sga.named_parameters():
+        assert _nonzero_grad(param), f"센서 전용·무게 입력: sga.{name} gradient 가 없음/0"
+    print("  [PASS] 센서 전용 gradient: 무게 입력 포함 전 SGA 파라미터 grad≠0")
+
+
+def test_head_option_errors():
+    cases = [
+        ('self', 'offsets', 'per_sensor', False),
+        ('side_private', 'offsets', 'per_sensor', False),
+        ('side', 'values', 'per_sensor', False),
+        ('self', 'offsets', 'shared', True),
+        ('side_private', 'offsets', 'shared', True),
+        ('side', 'offsets', 'unknown', False),
+    ]
+    for guide, pass_mode, head, weights in cases:
+        try:
+            make_sga(2, guide, pass_mode, 16, offset_head=head, guide_weights=weights)
+        except ValueError:
+            continue
+        raise AssertionError(f"잘못된 머리 옵션 조합이 허용됐다: {guide}/{pass_mode}/{head}/{weights}")
+    print("  [PASS] 머리 옵션 오류: 잘못된 guide·pass·offset_head 조합 거부")
+
+
+def test_per_sensor_autocast():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                   offset_head='per_sensor', guide_weights=True).eval()
+    randomize_U(sga)
+    _randomize_sensor_heads(sga)
+    enc.set_sga(sga, 'inblock')
+    with torch.no_grad(), torch.autocast(device_type='cpu', dtype=torch.bfloat16):
+        outs, _ = run_encoder(enc, spm, inputs(n), uses_stem=True, capture_taps=False)
+    assert len(outs) == n and all(torch.isfinite(o.float()).all() for o in outs), \
+        "센서 전용·무게 입력 bf16 autocast 결과에 NaN/Inf"
+    print("  [PASS] 센서 전용 autocast bf16: 무게 입력 포함 forward 유한")
+
+
+def test_contrast_default_equivalence():
+    n, C = 3, 16
+    torch.manual_seed(2)
+    a = StructureGuidedAdapter(
+        num_modalities=n, embed_dim=C, bottleneck_dim=SGA_DIM,
+        struct_dim=SGA_SDIM, guide='side', pass_mode='offsets', hires_dim=HDIM,
+        modal_indices=tuple(range(n)), apply_indices=None,
+        offset_head='shared', guide_weights=False).state_dict()
+    b = make_sga(n, 'side', 'offsets', C, guide_contrast=False).state_dict()
+    assert a.keys() == b.keys(), "기본 대비 옵션 명시 후 state_dict 키가 달라졌다"
+    for name in a:
+        assert torch.equal(a[name], b[name]), f"기본 대비 옵션 명시 후 {name} 값이 달라졌다"
+    for use_weights, expected in ((False, SGA_SDIM + 2 * n),
+                                  (True, SGA_SDIM + 3 * n + 2 * n)):
+        sga = make_sga(n, 'side', 'offsets', C, guide_weights=use_weights,
+                       guide_contrast=True)
+        assert sga.n_contrast_ch == 2 * n and all(
+            conv.in_channels == expected for conv in sga.P), \
+            f"대비 입력 채널 수가 맞지 않는다 (guide_weights={use_weights})"
+    print("  [PASS] 대비 기본값 등가: state_dict 키·값 동일, 단독·무게 병용 채널 수 확인")
+
+
+def test_contrast_values():
+    n, C, size = 2, 16, 256
+    h = w = size // 16
+    spm = make_spm(n).eval()
+    sga = make_sga(n, 'side', 'offsets', C, guide_contrast=True).eval()
+    X = torch.randn(1, C, h, w)
+    xs = inputs(n, S=size)
+
+    def contrast_for(sensor_inputs):
+        with torch.no_grad():
+            _levels, pj = spm.forward_with_per_sensor(sensor_inputs)
+            sga._reset_stash()
+            guidance = {'pj': pj, 'cache': {}}
+            sga.apply(X, 0, 0, guidance)
+            Cg = sga._last_contrast
+            assert guidance['cache']['G'].shape[1] == SGA_SDIM + 2 * n, \
+                "안내 G 의 대비 채널이 빠졌다"
+            assert guidance['cache']['Cg'] is Cg, "대비 stash 와 캐시가 다르다"
+            return Cg
+
+    normal = contrast_for(xs)
+    assert normal.shape == (1, 2 * n, h, w) and not normal.requires_grad, \
+        "국소 대비 모양 또는 detach 가 맞지 않는다"
+    for k in range(2):
+        sensor_sum = normal[:, k * n:(k + 1) * n].sum(dim=1)
+        assert sensor_sum.abs().max().item() < 1e-3, \
+            f"c{k + 2} 대비 센서 축 합이 0 에서 멀다"
+
+    zero = [x.clone() for x in xs]
+    zero[0].zero_()
+    all_zero = contrast_for(zero)
+    half = [x.clone() for x in xs]
+    half[0][..., :, :size // 2] = 0
+    half_zero = contrast_for(half)
+    bounds = []
+    for k in range(2):
+        ch = k * n
+        missing = all_zero[0, ch, 1:-1, 1:-1]
+        present = normal[0, ch, 1:-1, 1:-1]
+        left = half_zero[0, ch, 2:-2, 2:h // 2 - 2]
+        right = half_zero[0, ch, 2:-2, h // 2 + 2:-2]
+        assert missing.max().item() <= -0.98, \
+            f"c{k + 2} 전체 0 센서의 안쪽 대비가 -1 에 가깝지 않다"
+        assert present.min().item() > -0.9, \
+            f"c{k + 2} 정상 센서의 안쪽 대비가 너무 낮다"
+        assert left.max().item() <= -0.9, \
+            f"c{k + 2} 왼쪽 0 영역의 안쪽 대비가 낮지 않다"
+        assert right.min().item() > -0.9, \
+            f"c{k + 2} 오른쪽 정상 영역의 안쪽 대비가 너무 낮다"
+        bounds.append(tuple((v.min().item(), v.max().item())
+                            for v in (missing, present, left, right)))
+    for k, (missing, present, left, right) in enumerate(bounds, start=2):
+        print(f"  [PASS] 대비 값 c{k}: 전체 0 안쪽={missing}, 정상={present}, "
+              f"절반 0 왼쪽={left}, 오른쪽={right}")
+
+
+def test_contrast_detach():
+    n, C = 2, 16
+    spm = make_spm(n).train()
+    sga = make_sga(n, 'side', 'offsets', C, guide_contrast=True).train()
+    randomize_U(sga)
+    X = torch.randn(1, C, 8, 8)
+    xs = inputs(n)
+    with torch.no_grad():
+        head = sga.P[0]
+        head.weight.zero_()
+        head.bias.zero_()
+        head.weight[:, SGA_SDIM:].normal_(std=0.1)
+
+    def backward():
+        sga.zero_grad(set_to_none=True); spm.zero_grad(set_to_none=True)
+        _levels, pj = spm.forward_with_per_sensor(xs)
+        sga.apply(X, 0, 0, {'pj': pj, 'cache': {}}).sum().backward()
+
+    backward()
+    for label, module in (('stem', spm), ('fold', sga.fold)):
+        assert all(p.grad is None or torch.count_nonzero(p.grad) == 0
+                   for p in module.parameters()), \
+            f"대비 채널만 사용했는데 {label} 에 gradient 가 흘렀다"
+    assert sga._last_contrast is None, "학습 모드에서 대비 stash 가 채워졌다"
+    with torch.no_grad():
+        sga.P[0].weight[:, :SGA_SDIM].normal_(std=0.1)
+    backward()
+    assert any(_nonzero_grad(p) for p in sga.fold.parameters()), \
+        "S 채널을 켜도 fold 에 gradient 가 흐르지 않는다"
+    print("  [PASS] 대비 detach: 대비 채널만 사용 시 stem·fold grad=0, S 채널은 fold grad≠0")
+
+
+def test_contrast_reaches_other_sensors():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    xs = inputs(n)
+    zero = [x.clone() for x in xs]
+    zero[0].zero_()
+    enc.eval(); spm.eval()
+    for use_contrast in (True, False):
+        sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                       offset_head='per_sensor', guide_contrast=use_contrast).eval()
+        sga.stash_guidance = True
+        with torch.no_grad():
+            for per_sensor in sga.P:
+                for head in per_sensor:
+                    head.weight.zero_()
+                    head.bias.normal_(std=0.1)
+                    if use_contrast:
+                        head.weight[:, SGA_SDIM:].normal_(std=0.1)
+        enc.set_sga(sga, 'inblock')
+        with torch.no_grad():
+            run_encoder(enc, spm, xs, uses_stem=True, capture_taps=False)
+            before = [sga._last_om[(1, k)].clone() for k in range(4)]
+            run_encoder(enc, spm, zero, uses_stem=True, capture_taps=False)
+            after = [sga._last_om[(1, k)] for k in range(4)]
+        if use_contrast:
+            assert any(not torch.allclose(a, b, atol=1e-6)
+                       for a, b in zip(before, after)), \
+                "센서 0 결측 정보가 센서 1 의 om 에 전달되지 않았다"
+        else:
+            assert all(torch.equal(a, b) for a, b in zip(before, after)), \
+                "대비 입력이 없고 S 가 꺼졌는데 센서 1 의 om 이 변했다"
+    print("  [PASS] 대비 센서 전달: 센서 0 결측 시 센서 1 om 변화, 대비 없으면 동일")
+
+
+def test_contrast_init_equivalence():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    xs = inputs(n)
+    enc.eval(); spm.eval()
+    for use_weights in (False, True):
+        shared = make_sga(n, 'side', 'offsets', enc.embed_dim).eval()
+        private = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                           offset_head='per_sensor', guide_weights=use_weights,
+                           guide_contrast=True).eval()
+        randomize_U(shared)
+        common = shared.state_dict()
+        with torch.no_grad():
+            for name, param in private.state_dict().items():
+                if not name.startswith('P.'):
+                    param.copy_(common[name])
+        enc.set_sga(shared, 'inblock')
+        with torch.no_grad():
+            base_outs, base_taps = run_encoder(enc, spm, xs, uses_stem=True)
+        enc.set_sga(private, 'inblock')
+        with torch.no_grad():
+            outs, taps = run_encoder(enc, spm, xs, uses_stem=True)
+        assert maxabs(base_outs, outs) <= 1e-6 and taps_maxabs(base_taps, taps) <= 1e-6, \
+            f"대비 머리 초기 등가 실패 (guide_weights={use_weights})"
+    print("  [PASS] 대비 초기 등가: 무게 입력 꺼짐·켜짐 모두 공유 머리 출력·탭과 동일")
+
+
+def test_contrast_gradient():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                   offset_head='per_sensor', guide_weights=True,
+                   guide_contrast=True)
+    randomize_U(sga)
+    _randomize_sensor_heads(sga)
+    with torch.no_grad():
+        for sel in sga.fold.sel:
+            sel.weight.normal_(std=0.1)
+    enc.set_sga(sga, 'inblock')
+    enc.train(); spm.train()
+    enc.zero_grad(set_to_none=True); spm.zero_grad(set_to_none=True)
+    outs, _ = run_encoder(enc, spm, inputs(n), uses_stem=True, capture_taps=False)
+    sum(o.sum() for o in outs).backward()
+    for name, param in sga.named_parameters():
+        assert _nonzero_grad(param), f"대비·무게 입력: sga.{name} gradient 가 없음/0"
+    print("  [PASS] 대비 gradient: 센서 전용·무게 입력 포함 전 SGA 파라미터 grad≠0")
+
+
+def test_contrast_option_errors():
+    for guide, pass_mode in (('self', 'offsets'), ('side_private', 'offsets'),
+                             ('side', 'values')):
+        try:
+            make_sga(2, guide, pass_mode, 16, guide_contrast=True)
+        except ValueError as exc:
+            assert 'GUIDE_CONTRAST' in str(exc), \
+                f"대비 옵션 오류 메시지에 GUIDE_CONTRAST 가 없다: {exc}"
+            continue
+        raise AssertionError(f"잘못된 대비 옵션 조합이 허용됐다: {guide}/{pass_mode}")
+    print("  [PASS] 대비 옵션 오류: self·side_private·values 조합 거부")
+
+
+def test_contrast_autocast():
+    n = 2
+    enc = make_encoder(n=n)
+    spm = make_spm(n)
+    sga = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                   offset_head='per_sensor', guide_contrast=True).eval()
+    randomize_U(sga)
+    _randomize_sensor_heads(sga)
+    enc.set_sga(sga, 'inblock')
+    with torch.no_grad(), torch.autocast(device_type='cpu', dtype=torch.bfloat16):
+        outs, _ = run_encoder(enc, spm, inputs(n), uses_stem=True, capture_taps=False)
+    assert len(outs) == n and all(torch.isfinite(o.float()).all() for o in outs), \
+        "대비 입력 bf16 autocast 결과에 NaN/Inf"
+    assert sga._last_contrast is not None and sga._last_contrast.dtype == torch.float32, \
+        "autocast 아래 국소 대비가 float32 로 계산되지 않았다"
+    print("  [PASS] 대비 autocast bf16: 센서 전용 forward 유한·대비 float32")
+
+
 def main():
     torch.set_num_threads(1)
     print("[SGA SMOKE]")
@@ -602,6 +1062,23 @@ def main():
     test_runtime_skip()
     test_side_private_partial()
     test_runtime_skip_point()
+    test_head_default_equivalence()
+    test_per_sensor_structure()
+    test_per_sensor_init_equivalence()
+    test_per_sensor_isolation()
+    test_guide_weights()
+    test_guidance_stash()
+    test_per_sensor_gradient()
+    test_head_option_errors()
+    test_per_sensor_autocast()
+    test_contrast_default_equivalence()
+    test_contrast_values()
+    test_contrast_detach()
+    test_contrast_reaches_other_sensors()
+    test_contrast_init_equivalence()
+    test_contrast_gradient()
+    test_contrast_option_errors()
+    test_contrast_autocast()
     print("ALL PASS")
     return 0
 

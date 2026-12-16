@@ -1,0 +1,15 @@
+append-only, 최신이 아래. 수치는 결과 파일 경로로.
+
+| 날짜 | 작업·실행 | 결과 파일 경로 | 메모 |
+| --- | --- | --- | --- |
+| 2026-12-16 | 설계 확정 · 구현 · 검수 · 등록 · 설정(세션 "mmsam \| manuscript discussion", method) | `configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaPerCL_s2_768.yaml` | 아래 2026-12-16 절 |
+
+## 2026-12-16 설계 확정과 구현
+
+- 계기: user 가 발표 자료 세션에서 낸 변형(공유 구조 + 센서별 안내 + 센서 간 합의)의 설계 확정과 코드를 이 세션에 맡겼다("응 너가하자", "너가 메소드 세션이야 너가 하면 되"). 초안 = inbox `20261216-133414-note-2bcc4bd2`.
+- 추가한 옵션(`MODEL.SGA`, 모두 `GUIDE: side` + `PASS: offsets` 에서만): `OFFSET_HEAD: shared | per_sensor`(오프셋 · 변조 머리를 센서마다 따로), `GUIDE_WEIGHTS: false | true`(센서 선택 무게를 머리 입력에 이어 붙임, detach), `GUIDE_CONTRAST: false | true`(센서별 국소 대비를 머리 입력에 이어 붙임, 파라미터 · gradient 없음). 분석용 `stash_guidance` · `_last_om` · `_last_contrast`(평가 모드에서만).
+- 측정기 확장: `tools/probe_sensor_reliance.py` 에 센서별 안내의 오프셋 · 변조 평균, 센서 간 오프셋 퍼짐, 안내 반응 행렬(summary.md 4 · 5절).
+- 작성 = 코딩 워커(codex2, 세 차례 위임), 검수 = 이 세션. 검수 내용은 plan.md 6절.
+- 초안에서 바꾼 두 가지와 근거(측정)는 plan.md 3절: 약한 센서 신호로 센서 선택 무게 대신 국소 대비를 쓴다, 변조의 센서 축 정규화는 넣지 않는다.
+- 등록: `lab-plan add` → DRN-261216-02. 중복 확인 키워드: per_sensor, 센서별 오프셋, OFFSET_HEAD, sensor_softmax, 센서 간 합의, 센서별 안내, 변조 정규화, 국소 대비, GUIDE_CONTRAST, 센서별 머리, 신뢰도 입력(유사 항목 없음. `contrast` 는 무관한 기준선 항목 하나만 걸림).
+- 확인하지 못한 것: GPU 실행(bf16 autocast 와 변형 합성곱은 CPU 에서만 확인).

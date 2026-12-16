@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/probe_sensor_reliance.py — 센서 의존 기제 측정기.
 
-학습이 끝난 ReliaDINO 체크포인트에서 두 가지를 잰다.
+학습이 끝난 ReliaDINO 체크포인트에서 세 가지를 잰다.
 1. 센서 하나가 손상(0 채움·부분 결측)됐을 때 모델 안의 "센서 무게"가 어떻게
    변하는가 — 고해상 경로(MODEL.HIRES_ADAPTER.SENSOR_SELECT)의 stem/tap 선택 무게와
    구조 안내 어댑터(MODEL.SGA)의 센서 선택 무게를 조건별로 읽어 clean 대비 비를 낸다.
@@ -9,6 +9,8 @@
    출력을 forward hook 으로 모아, 손상 조건에서 각 센서 특징이 clean 대비 얼마나
    변했는지(상대 L2)를 M×M 행렬로 낸다. 대각(i=j)은 손상된 센서 자신, 비대각(i≠j)이
    누출이다.
+3. SGA 가 센서별로 내는 오프셋·변조 안내의 차이와, 한 센서의 손상에 따른
+   다른 센서 안내의 clean 대비 상대 변화를 잰다.
 
 모델·데이터 준비는 평가 하네스(val.py)를 그대로 재사용한다(val.py 등 가드 대상 파일은
 수정하지 않는다). 손상 주입은 tools/missing_modality_eval.py 의 zero_fill·rmm_degrade 를
@@ -85,6 +87,47 @@ def _read_sga_offset(core):
     return [float("nan") if v is None else float(v) for v in off]
 
 
+def _read_sga_guidance(sga, apply_indices):
+    """완전한 센서×지점 om stash 만 읽어 안내 통계와 CPU 사본을 돌려준다."""
+    om_stash = getattr(sga, "_last_om", None)
+    if not apply_indices or not isinstance(om_stash, dict):
+        return None
+    keys = [(s, k) for s in apply_indices for k in range(4)]
+    if any(om_stash.get(key) is None for key in keys):
+        return None
+
+    om = {key: om_stash[key].detach().float().cpu() for key in keys}
+    off = np.array([[float(om[s, k][:, :18].abs().mean()) for k in range(4)]
+                    for s in apply_indices], dtype=np.float64)
+    mod = np.array([[float((2 * torch.sigmoid(om[s, k][:, 18:])).mean())
+                     for k in range(4)] for s in apply_indices], dtype=np.float64)
+    spread = np.full(4, np.nan, dtype=np.float64)
+    if len(apply_indices) > 1:
+        for k in range(4):
+            offsets = torch.stack([om[s, k][:, :18] for s in apply_indices])
+            denom = float(offsets.abs().mean())
+            if denom != 0:
+                spread[k] = float(offsets.std(dim=0).mean()) / denom
+    return off, mod, spread, om
+
+
+def _sga_guidance_response(clean_om, cond_om, apply_indices, modulation):
+    """네 지점을 이어 붙인 안내의 센서별 clean 대비 상대 L2."""
+    resp = np.empty(len(apply_indices), dtype=np.float64)
+    for pos, s in enumerate(apply_indices):
+        def _vector(om):
+            parts = [om[s, k][:, 18:] if modulation else om[s, k][:, :18]
+                     for k in range(4)]
+            if modulation:
+                parts = [2 * torch.sigmoid(part) for part in parts]
+            return torch.cat([part.reshape(-1) for part in parts])
+
+        v0 = _vector(clean_om)
+        v1 = _vector(cond_om)
+        resp[pos] = float((v1 - v0).norm()) / (float(v0.norm()) + 1e-12)
+    return resp
+
+
 # ===========================================================================
 # 한 이미지 측정 (데이터셋 없이 가짜 모델로 시험 가능 — 스모크가 직접 호출)
 # ===========================================================================
@@ -101,6 +144,10 @@ def probe_one(model, core, base_list, modal_names, rmm_ratio, generator):
     """
     M = len(modal_names)
     encoder = getattr(core, "encoder", None)
+    sga = getattr(encoder, "sga", None)
+    missing = object()
+    original_stash = getattr(sga, "stash_guidance", missing)
+    apply_indices = tuple(getattr(sga, "apply_indices", ()))
 
     captured = []
 
@@ -121,14 +168,22 @@ def probe_one(model, core, base_list, modal_names, rmm_ratio, generator):
         "tap_attn": {},
         "sga_sel": {},
         "sga_offset_absmean": {},
+        "sga_guide_off": {},
+        "sga_guide_mod": {},
+        "sga_guide_spread": {},
+        "sga_guide_resp_off": {},
+        "sga_guide_resp_mod": {},
         "leak": {},           # 조건 → 센서 i 별 상대 L2 (ndarray(M)) 또는 None
         "leak_reason": {},    # 조건 → 측정 불가 사유(문자열) 또는 None
     }
 
     handle = encoder.register_forward_hook(_hook) if encoder is not None else None
     try:
+        if original_stash is not missing:
+            sga.stash_guidance = True
         clean_feats = None
         clean_calls_ok = False
+        clean_om = None
         for cid, imgs in conditions:
             captured.clear()
             with torch.no_grad():
@@ -141,6 +196,20 @@ def probe_one(model, core, base_list, modal_names, rmm_ratio, generator):
             out["tap_attn"][cid] = _read_tap_attn(core)
             out["sga_sel"][cid] = _read_sga_sel(core)
             out["sga_offset_absmean"][cid] = _read_sga_offset(core)
+            guidance = (_read_sga_guidance(sga, apply_indices)
+                        if original_stash is not missing else None)
+            out["sga_guide_off"][cid] = guidance[0] if guidance is not None else None
+            out["sga_guide_mod"][cid] = guidance[1] if guidance is not None else None
+            out["sga_guide_spread"][cid] = guidance[2] if guidance is not None else None
+            out["sga_guide_resp_off"][cid] = None
+            out["sga_guide_resp_mod"][cid] = None
+            if cid == CLEAN_ID:
+                clean_om = guidance[3] if guidance is not None else None
+            elif clean_om is not None and guidance is not None:
+                out["sga_guide_resp_off"][cid] = _sga_guidance_response(
+                    clean_om, guidance[3], apply_indices, modulation=False)
+                out["sga_guide_resp_mod"][cid] = _sga_guidance_response(
+                    clean_om, guidance[3], apply_indices, modulation=True)
 
             if cid == CLEAN_ID:
                 if n_calls == M:
@@ -170,6 +239,8 @@ def probe_one(model, core, base_list, modal_names, rmm_ratio, generator):
                 out["leak"][cid] = rel
                 out["leak_reason"][cid] = None
     finally:
+        if original_stash is not missing:
+            sga.stash_guidance = original_stash
         if handle is not None:
             handle.remove()
     return out
@@ -182,10 +253,14 @@ class Accumulator:
     """probe_one 의 이미지별 dict 를 원소별 nan-인지 누적해 평균을 낸다."""
 
     _WEIGHTS = ("stem_sel", "tap_attn", "sga_sel")
+    _GUIDES = ("sga_guide_off", "sga_guide_mod", "sga_guide_spread",
+               "sga_guide_resp_off", "sga_guide_resp_mod")
 
-    def __init__(self, modal_names, modal_indices):
+    def __init__(self, modal_names, modal_indices, sga_apply_indices=()):
         self.modal_names = list(modal_names)
         self.modal_indices = tuple(modal_indices)
+        self.sga_apply_indices = tuple(sga_apply_indices)
+        self.sga_apply_modals = [self.modal_names[i] for i in self.sga_apply_indices]
         self.M = len(self.modal_names)
         self._sum = {}          # (measure, cid) → ndarray
         self._cnt = {}          # (measure, cid) → ndarray(같은 shape, 원소별 표본 수)
@@ -209,7 +284,7 @@ class Accumulator:
         self.n_images += 1
         for cid, n in per_image["n_calls"].items():
             self._calls.setdefault(cid, set()).add(int(n))
-        for measure in ("stem_sel", "tap_attn", "sga_sel", "sga_offset_absmean"):
+        for measure in ("stem_sel", "tap_attn", "sga_sel", "sga_offset_absmean") + self._GUIDES:
             for cid, arr in per_image[measure].items():
                 self._acc(measure, cid, arr)
         for cid, rel in per_image["leak"].items():
@@ -307,7 +382,7 @@ class Accumulator:
         cids = [CLEAN_ID] + self._cond_ids("zero") + self._cond_ids("rmm")
         for cid in cids:
             entry = {}
-            for measure in ("stem_sel", "tap_attn", "sga_sel", "sga_offset_absmean"):
+            for measure in ("stem_sel", "tap_attn", "sga_sel", "sga_offset_absmean") + self._GUIDES:
                 m = self.mean(measure, cid)
                 entry[measure] = None if m is None else m
             leak = self.mean("leak", cid)
@@ -326,7 +401,8 @@ class Accumulator:
 
     def availability(self):
         return {m: self.available(m)
-                for m in ("stem_sel", "tap_attn", "sga_sel", "sga_offset_absmean", "leak")}
+                for m in ("stem_sel", "tap_attn", "sga_sel", "sga_offset_absmean", "leak")
+                + self._GUIDES}
 
 
 # ===========================================================================
@@ -468,6 +544,62 @@ def build_summary_md(meta, acc):
             L.append(f"| {cid} | " + " | ".join(row_vals) + " |")
         L.append("")
 
+    apply_modals = meta.get("sga_apply_modals", acc.sga_apply_modals)
+    apply_indices = acc.sga_apply_indices
+    L.append("## 4. SGA 센서별 안내 (정상 입력)")
+    L.append("")
+    for measure, title in (("sga_guide_off", "오프셋 절댓값 평균"),
+                           ("sga_guide_mod", "변조 평균")):
+        L.append(f"### {title}")
+        L.append("")
+        values = acc.mean(measure, CLEAN_ID)
+        if values is None or not apply_modals:
+            L.append("해당 없음")
+        else:
+            L.append("| 안내를 받는 센서 | k0 | k1 | k2 | k3 |")
+            L.append("|---|---|---|---|---|")
+            for pos, name in enumerate(apply_modals):
+                L.append(f"| {name} | " + " | ".join(
+                    _fmt(float(v)) for v in values[pos]) + " |")
+        L.append("")
+    spread = acc.mean("sga_guide_spread", CLEAN_ID)
+    spread_text = (" · ".join(f"k{k} {_fmt(float(v))}" for k, v in enumerate(spread))
+                   if spread is not None else "해당 없음")
+    L.append(f"센서 간 오프셋 퍼짐(표준편차 / 절댓값 평균) k0~k3: {spread_text}")
+    L.append("")
+
+    L.append("## 5. 안내 반응 (행 = 손상된 센서, 열 = 안내를 받는 센서)")
+    L.append("")
+    for prefix, title in (("zero", "0 채움"), ("rmm", "부분 결측")):
+        L.append(f"### {title}")
+        L.append("")
+        for measure, label in (("sga_guide_resp_off", "오프셋 반응"),
+                               ("sga_guide_resp_mod", "변조 반응")):
+            L.append(f"#### {label}")
+            L.append("")
+            rows = [acc.mean(measure, f"{prefix}_{name}") for name in modal_names]
+            if not apply_modals or not any(row is not None for row in rows):
+                L.append("해당 없음")
+                L.append("")
+                continue
+            L.append("| 손상된 센서 ＼ 안내를 받는 센서 | " + " | ".join(apply_modals) + " |")
+            L.append("|" + "---|" * (len(apply_modals) + 1))
+            own, other = [], []
+            for j, name in enumerate(modal_names):
+                row = rows[j]
+                vals = [None if row is None else float(row[pos])
+                        for pos in range(len(apply_modals))]
+                L.append(f"| {name} | " + " | ".join(_fmt(v) for v in vals) + " |")
+                for pos, v in enumerate(vals):
+                    if v is not None and math.isfinite(v):
+                        (own if j == apply_indices[pos] else other).append(v)
+            L.append("")
+            own_mean = float(np.mean(own)) if own else None
+            other_mean = float(np.mean(other)) if other else None
+            L.append(f"자기 자신(행=열) 평균: {_fmt(own_mean)} · "
+                     f"다른 센서(행≠열) 평균: {_fmt(other_mean)}")
+            L.append("")
+
     return "\n".join(L)
 
 
@@ -564,7 +696,9 @@ def main():
         np.round(np.linspace(0, n - 1, args.max_imgs)).astype(int)).tolist()
 
     generator = torch.Generator(device="cpu").manual_seed(args.seed)
-    acc = Accumulator(modal_names, modal_indices)
+    sga = getattr(getattr(core, "encoder", None), "sga", None)
+    sga_apply_indices = tuple(getattr(sga, "apply_indices", ()))
+    acc = Accumulator(modal_names, modal_indices, sga_apply_indices)
 
     for k, idx in enumerate(picked):
         sample = dataset[idx]
@@ -585,6 +719,8 @@ def main():
         "picked_indices": picked,
         "modal_names": modal_names,
         "modal_indices": list(modal_indices),
+        "sga_apply_modals": acc.sga_apply_modals,
+        "sga_offset_head": getattr(sga, "offset_head", None),
         "rmm_ratio": args.rmm_ratio,
         "seed": args.seed,
         "availability": acc.availability(),

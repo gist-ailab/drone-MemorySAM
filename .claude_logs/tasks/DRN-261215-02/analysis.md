@@ -42,6 +42,7 @@ RGB 가 없는 조합의 세부(단일 패스 / 전 센서 / RGB 제외): LiDAR 
 
 - **기각(가설 반증)**: 사전 기각 기준(공식 val ≤ 81.5)에 해당하고 진행 기준 셋이 모두 미달이다. "어댑터를 RGB 흐름에서 뺀 판"은 논문 구조의 후보에서 뺀다.
 - 판정 기록은 method 세션 또는 user 가 `lab-plan verdict DRN-261215-02 --decision reject …` 로 한다.
+- 2026-12-16 기록: `lab-plan verdict DRN-261215-02 --decision reject` 로 기록했다(세션 "mmsam | manuscript discussion", user 가 이 날 이 세션을 method 로 지정). 사전 기각 기준(공식 val ≤ 81.5)에 따른 것이다.
 
 ## 다음 결정
 

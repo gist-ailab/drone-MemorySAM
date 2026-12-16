@@ -328,6 +328,9 @@ class ReliaDINO(nn.Module):
                  sga_dim: int = 32,
                  sga_struct_dim: int = 128,
                  sga_apply_modals: Optional[Sequence[str]] = None,
+                 sga_offset_head: str = 'shared',
+                 sga_guide_weights: bool = False,
+                 sga_guide_contrast: bool = False,
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
                  # 층을 만들지 않아 forward·state_dict 가 QAF 미도입본과 byte-동일).
                  qaf_enable: bool = False,
@@ -1125,6 +1128,9 @@ class ReliaDINO(nn.Module):
             _guide = str(sga_guide).lower()
             _pass = str(sga_pass).lower()
             _place = str(sga_placement).lower()
+            _offset_head = str(sga_offset_head).lower()
+            _guide_weights = bool(sga_guide_weights)
+            _guide_contrast = bool(sga_guide_contrast)
             if _guide not in ('side', 'self', 'side_private'):
                 raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 "
                                  f"(got {sga_guide!r}).")
@@ -1135,6 +1141,15 @@ class ReliaDINO(nn.Module):
                                  f"(got {sga_placement!r}).")
             if _pass == 'values' and _guide != 'side':
                 raise ValueError("[SGA] PASS: values 는 GUIDE: side 만 허용한다.")
+            if _offset_head not in ('shared', 'per_sensor'):
+                raise ValueError("[SGA] MODEL.SGA.OFFSET_HEAD 는 shared|per_sensor 이어야 "
+                                 f"한다 (got {sga_offset_head!r}).")
+            if (_offset_head == 'per_sensor' or _guide_weights or _guide_contrast) and \
+                    (_guide != 'side' or _pass != 'offsets'):
+                raise ValueError("[SGA] MODEL.SGA.OFFSET_HEAD=per_sensor 또는 "
+                                 "MODEL.SGA.GUIDE_WEIGHTS=true 또는 "
+                                 "MODEL.SGA.GUIDE_CONTRAST=true 는 GUIDE: side 와 "
+                                 "PASS: offsets 만 허용한다.")
             n_taps = len(self.encoder.tap_layers)
             if n_taps != 4:
                 raise ValueError(
@@ -1183,7 +1198,9 @@ class ReliaDINO(nn.Module):
                 num_modalities=self.num_modalities, embed_dim=dim,
                 bottleneck_dim=int(sga_dim), struct_dim=int(sga_struct_dim),
                 guide=_guide, pass_mode=_pass, hires_dim=_hdim,
-                modal_indices=_modal_idx, apply_indices=_apply_idx)
+                modal_indices=_modal_idx, apply_indices=_apply_idx,
+                offset_head=_offset_head, guide_weights=_guide_weights,
+                guide_contrast=_guide_contrast)
             self.encoder.set_sga(sga, _place)
             self._sga_on = True
             self._sga_placement = _place
@@ -1217,10 +1234,15 @@ class ReliaDINO(nn.Module):
             _sga = self.encoder.sga
             _sp = sum(p.numel() for p in _sga.parameters())
             _apply_names = ','.join(self.modalities[i] for i in _sga.apply_indices)
+            _head_suffix = (f" offset_head={_sga.offset_head} "
+                            f"guide_weights={_sga.guide_weights} "
+                            f"guide_contrast={_sga.guide_contrast}"
+                            if (_sga.offset_head != 'shared' or _sga.guide_weights
+                                or _sga.guide_contrast) else '')
             print(f"[SGA] guide={_sga.guide} pass={_sga.pass_mode} "
                   f"placement={self._sga_placement} dim={_sga.dim} "
                   f"struct_dim={_sga.struct_dim} params={_sp:,}"
-                  f" apply={_apply_names}", flush=True)
+                  f" apply={_apply_names}{_head_suffix}", flush=True)
         if _rank0:
             n_lora = sum(p.numel() for n, p in self.named_parameters()
                          if p.requires_grad and '.attn.qkv.' in n and '.base.' not in n)
@@ -2796,6 +2818,9 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         sga_dim=sga.get('DIM', 32),
         sga_struct_dim=sga.get('STRUCT_DIM', 128),
         sga_apply_modals=sga.get('APPLY_MODALS', None),
+        sga_offset_head=sga.get('OFFSET_HEAD', 'shared'),
+        sga_guide_weights=sga.get('GUIDE_WEIGHTS', False),
+        sga_guide_contrast=sga.get('GUIDE_CONTRAST', False),
         # [P54-QAF] 품질 인지 융합 (기본 OFF → 키 없으면 byte-동일)
         qaf_enable=qaf.get('ENABLE', False),
         qaf_mask_modals=qaf.get('MASK_MODALS', ['depth', 'lidar']),
