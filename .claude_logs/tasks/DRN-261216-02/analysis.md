@@ -74,3 +74,7 @@ RGB 전용판(DRN-261216-01)의 결측 15조합은 64.96(1536)이다.
 
 - 구조 안내 어댑터 전체에 대한 정리는 `tasks/DRN-261216-01/analysis.md` 의 2026-12-17 낮 절에 있다. 같은 해상도로 놓으면 MUSES 에서 어댑터의 결측 이득은 0.3 안팎이고 센서가 모두 있을 때는 0.3 ~ 0.7 낮다.
 - test 제출 zip 은 만들어졌다(`muses_sgaPerCL_s2_1536_20261216.zip`, md5 407597b1…). 진행 기준에 미달해 제출을 권하지 않는다.
+
+## 원본 보관 (2026-12-17)
+
+manager 가 결과 폴더를 NAS 로 옮겼다: `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_sgaPerCL_s2_20261216/`(chain.log, `emm_1024/` · `emm_1536/` 의 summary.csv, `probe/summary.md`, `probe_sgaAll/summary.md`, val_1024 · val_1536, 제출 zip). 비교에 쓴 전 센서 공유 안내판의 1536 결측 표는 `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_res_check_20261217/sgaAll_emm_1536/summary.csv` 다.

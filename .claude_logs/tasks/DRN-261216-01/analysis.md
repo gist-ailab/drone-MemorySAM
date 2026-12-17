@@ -76,7 +76,7 @@ manager 가 전 센서판의 결측 15조합을 1536 으로 다시 쟀다(amphib
 | RGB 가 있는 8조합 평균 | 81.56 | 81.05 | 80.45 | 81.73 | 81.27 |
 | RGB 가 없는 7조합 평균 | 45.36 | 46.65 | 45.64 | 45.79 | 46.19 |
 | RGB 만 남김 | 81.17 | 80.78 | 79.42 | 81.53 | 80.50 |
-| LiDAR 만 남김 | 48.91 | 50.28 | 47.06 | 모름 | 50.91 |
+| LiDAR 만 남김 | 48.91 | 50.28 | 47.06 | 48.27 | 50.91 |
 
 전 센서판의 단일 패스 대비 차이(같은 해상도): 센서 모두 있음 −0.73, 결측 15조합 **+0.33**(해상도가 다른 비교에서는 +1.72), RGB 있는 8조합 −0.51(조합별 −0.81 ~ −0.19), RGB 없는 7조합 **+1.29**(해상도가 다른 비교에서는 +4.28, 조합별 +0.52 ~ +2.44), RGB 만 −0.39, LiDAR 만 +1.37(해상도가 다른 비교에서는 +6.23).
 
@@ -95,3 +95,15 @@ manager 가 전 센서판의 결측 15조합을 1536 으로 다시 쟀다(amphib
 
 - 사전 기준으로 보면 ViT-L 에서 어댑터는 논문 모델의 구성요소 조건을 채우지 못한다(DRN-261214-02: 3시드 평균 Δtest ≥ +0.3 이고 Δval ≥ +0.3. DRN-261214-03: MUSES 공식 val 이 단일 패스 초과). DELIVER 의 기준선 한 값(단일 패스 s903 test)은 역산값이라 대조가 남아 있다.
 - ViT-B 에서는 이득이 있었다(DELIVER 2시드: val +1.74, test +0.66, 결측 15조합 +1.10. DRN-261210-02). 백본이 커지면 이득이 사라진다는 것이 지금까지의 측정이다.
+
+### 원본 보관 (2026-12-17, manager 가 NAS 로 옮김. 이 세션이 NAS 사본에서 값을 다시 확인)
+
+- 전 센서판의 1536 결측 표: `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_res_check_20261217/sgaAll_emm_1536/summary.csv`
+- RGB 전용판(이 항목): `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_sgaImgL_s2_20261216/`(chain.log, `emm_1536/summary.csv`, val_1024 · val_1536, 제출 zip)
+- RGB 제외판: `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_sgaAuxL_s2_20261215/`
+- 센서별 안내 판: `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_sgaPerCL_s2_20261216/`
+- 단일 패스: `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_sp_s2_robust_20261129/emm/summary.csv`
+- 12-16 의 진단(지점별 끄기, RGB 입력 0): `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/muses_sga_diag_20261216/`
+- DELIVER 공개 벤치 키트(전 센서 SGA s821): `/drone_nas/drone/personal/jemo_maeng/src/Project/drone/drone-MemorySAM/analysis_logs/mmssb_sgaL_20261216/`
+
+RGB 전용판의 RGB 없는 조합(1536, 단일 패스 대비): L+E+R 59.30(+1.10), L+E 58.38(+2.04), L+R 49.03(−0.43), E+R 45.03(+0.42), LiDAR 만 48.27(−0.64), event 만 43.28(+0.88), radar 만 17.25(−0.39). L+E+R 과 L+E 에서는 전 센서판(+1.14, +2.06)과 같은 크기이고, LiDAR 만 · L+R · radar 만에서 갈린다.
