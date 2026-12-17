@@ -331,6 +331,8 @@ class ReliaDINO(nn.Module):
                  sga_offset_head: str = 'shared',
                  sga_guide_weights: bool = False,
                  sga_guide_contrast: bool = False,
+                 sga_exchange: str = 'none',
+                 sga_res_gate: str = 'none',
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
                  # 층을 만들지 않아 forward·state_dict 가 QAF 미도입본과 byte-동일).
                  qaf_enable: bool = False,
@@ -1131,6 +1133,14 @@ class ReliaDINO(nn.Module):
             _offset_head = str(sga_offset_head).lower()
             _guide_weights = bool(sga_guide_weights)
             _guide_contrast = bool(sga_guide_contrast)
+            _exchange = str(sga_exchange).lower()
+            _res_gate = str(sga_res_gate).lower()
+            if _exchange not in ('none', 'guided'):
+                raise ValueError(f"[SGA] MODEL.SGA.EXCHANGE 는 none|guided 이어야 한다 "
+                                 f"(got {sga_exchange!r}).")
+            if _res_gate not in ('none', 'sensor_softmax'):
+                raise ValueError(f"[SGA] MODEL.SGA.RES_GATE 는 none|sensor_softmax 이어야 한다 "
+                                 f"(got {sga_res_gate!r}).")
             if _guide not in ('side', 'self', 'side_private'):
                 raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 "
                                  f"(got {sga_guide!r}).")
@@ -1194,13 +1204,21 @@ class ReliaDINO(nn.Module):
                     _seen.add(_i)
                     _idxs.append(_i)
                 _apply_idx = tuple(sorted(_idxs))
+            if (_exchange != 'none' or _res_gate != 'none') and (
+                    _offset_head != 'per_sensor' or _guide != 'side' or _pass != 'offsets'
+                    or len(_apply_idx if _apply_idx is not None
+                           else range(self.num_modalities)) < 2):
+                raise ValueError("[SGA] MODEL.SGA.EXCHANGE/RES_GATE 는 "
+                                 "OFFSET_HEAD=per_sensor, GUIDE=side, PASS=offsets, "
+                                 "APPLY_MODALS 2개 이상만 허용한다.")
             sga = StructureGuidedAdapter(
                 num_modalities=self.num_modalities, embed_dim=dim,
                 bottleneck_dim=int(sga_dim), struct_dim=int(sga_struct_dim),
                 guide=_guide, pass_mode=_pass, hires_dim=_hdim,
                 modal_indices=_modal_idx, apply_indices=_apply_idx,
                 offset_head=_offset_head, guide_weights=_guide_weights,
-                guide_contrast=_guide_contrast)
+                guide_contrast=_guide_contrast, exchange=_exchange,
+                res_gate=_res_gate)
             self.encoder.set_sga(sga, _place)
             self._sga_on = True
             self._sga_placement = _place
@@ -1239,10 +1257,12 @@ class ReliaDINO(nn.Module):
                             f"guide_contrast={_sga.guide_contrast}"
                             if (_sga.offset_head != 'shared' or _sga.guide_weights
                                 or _sga.guide_contrast) else '')
+            _xg_suffix = (f" exchange={_sga.exchange} res_gate={_sga.res_gate}"
+                          if (_sga.exchange != 'none' or _sga.res_gate != 'none') else '')
             print(f"[SGA] guide={_sga.guide} pass={_sga.pass_mode} "
                   f"placement={self._sga_placement} dim={_sga.dim} "
                   f"struct_dim={_sga.struct_dim} params={_sp:,}"
-                  f" apply={_apply_names}{_head_suffix}", flush=True)
+                  f" apply={_apply_names}{_head_suffix}{_xg_suffix}", flush=True)
         if _rank0:
             n_lora = sum(p.numel() for n, p in self.named_parameters()
                          if p.requires_grad and '.attn.qkv.' in n and '.base.' not in n)
@@ -1405,6 +1425,28 @@ class ReliaDINO(nn.Module):
             self._p43_taps = (list(self.encoder.last_taps)
                               if (collect and self.encoder.last_taps) else None)
             return feats
+        sga = self.encoder.sga
+        # [SGA 값 교환] 센서 루프 전에 어댑터를 건너뛴 no-grad 사전 패스로 각 센서의 탭 특징을
+        # 얻어 안내에 싣는다(받는 센서가 다른 센서의 값을 섞어 모을 때 읽는다). 교환을 끈
+        # 분석 토글(_xchg_off)에서는 읽히지 않으므로 사전 패스도 돌지 않는다.
+        if (self._sga_on and sga is not None and sga.exchange != 'none'
+                and not sga._xchg_off and self.encoder._sga_guidance is not None):
+            enc = self.encoder
+            saved_skip, saved_collect = enc._sga_skip_point, enc.collect_taps
+            with torch.no_grad():
+                enc._sga_skip_point = frozenset(range(len(enc.tap_layers)))
+                enc.collect_taps = True
+                try:
+                    src = []
+                    for i in range(self.num_modalities):
+                        if sga.applies_to(i):
+                            enc(x[i], i)
+                            src.append([t.detach() for t in enc.last_taps])
+                        else:
+                            src.append(None)
+                finally:
+                    enc._sga_skip_point, enc.collect_taps = saved_skip, saved_collect
+            enc._sga_guidance['src'] = src
         feats, acc = [], None
         for i in range(self.num_modalities):
             feats.append(self.encoder(x[i], i))
@@ -2821,6 +2863,8 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         sga_offset_head=sga.get('OFFSET_HEAD', 'shared'),
         sga_guide_weights=sga.get('GUIDE_WEIGHTS', False),
         sga_guide_contrast=sga.get('GUIDE_CONTRAST', False),
+        sga_exchange=sga.get('EXCHANGE', 'none'),
+        sga_res_gate=sga.get('RES_GATE', 'none'),
         # [P54-QAF] 품질 인지 융합 (기본 OFF → 키 없으면 byte-동일)
         qaf_enable=qaf.get('ENABLE', False),
         qaf_mask_modals=qaf.get('MASK_MODALS', ['depth', 'lidar']),

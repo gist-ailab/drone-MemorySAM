@@ -1,0 +1,22 @@
+append-only, 최신이 아래. 수치는 결과 파일 경로로.
+
+| 날짜 | 작업·실행 | 결과 파일 경로 | 메모 |
+| --- | --- | --- | --- |
+| 2026-12-17 | 비교 · 구현 · 검수 · 등록 · 설정(세션 "mmsam \| manuscript discussion", method) | `configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaPerCXL_s2_768.yaml` | 아래 2026-12-17 절 |
+
+## 2026-12-17 구현과 검수
+
+- 추가한 옵션(`MODEL.SGA`, `OFFSET_HEAD: per_sensor` + `GUIDE: side` + `PASS: offsets` + 적용 센서 2개 이상에서만): `EXCHANGE: none | guided`, `RES_GATE: none | sensor_softmax`. 분석 토글 `sga_xchg_off` · `sga_gate_off`(`tools/module_ablation.py`), 분석 stash `_last_route` · `_last_gate`.
+- 작성 = 코딩 워커(codex2), 설계 · 검수 = 이 세션.
+- 확인(모두 CPU)
+  - `tools/smoke_sga.py` 전부 통과(기존 시험 + 교환 · 게이트 9항목). 평가 하네스 가드 통과.
+  - 기존 설정 10종(단일 패스, 전 센서 공유 안내, 자기 특징 안내, 값 주입, RGB 제외, 고해상 경로 센서 선택, 센서별 머리, 센서별 머리 + 센서 무게, 센서별 머리 + 국소 대비, 그 RGB 제외판)의 state_dict 해시가 변경 전과 같다.
+  - 실제 모델(DELIVER ViT-B, 256 크롭)에서 교환 · 게이트 · 둘 다: 켠 직후의 출력이 어댑터 없는 모델과 같다(평가 · 학습 모드 차이 0). 사전 패스가 넘기는 다른 센서의 특징이 어댑터 없는 모델의 탭 특징과 정확히 같고 gradient 가 없다. 분석 토글이 동작하고 복원된다. 게이트의 센서 축 합이 센서 수와 같다. 학습 모드 backward 에서 어댑터의 모든 파라미터가 0 이 아닌 gradient 를 받는다.
+  - 이 config 로 만든 MUSES ViT-L 모델의 `[SGA]` 줄과 `total_trainable` 은 plan.md 4절.
+  - 실제 학습 스크립트(`train_reliadino.py`, DELIVER ViT-B 256 크롭, 결측 · 손상 입력 단일 패스)의 CPU 루프: 값 교환 팔 50 step(손실 14.27 → 12.69), 세기 게이트 팔 64 step(손실 14.08 → 12.35), 오류 없음. 7분 시간 제한으로 끝냈다.
+  - 교환 + 게이트를 함께 켠 모델(무작위 가중치)에서 분석 도구: 측정기가 인코더 호출을 센서 수(4)로 집계하고 누출 · 오프셋 퍼짐 · 변조를 낸다. `tools/module_ablation.py --zero-modals img --toggles sga_off,sga_xchg_off,sga_gate_off,sga_off_img` 가 네 토글을 모두 돈다. 평가 config 로 불러올 때 `missing=0 unexpected=0`.
+  - 사전 패스는 교환이 켜져 있고 분석 토글로 끄지 않았을 때만 돈다(`semseg/models/reliadino/model.py` 의 `_encode_all`). 이 조건을 넣은 뒤 위 확인을 모두 다시 돌렸다.
+  - GPU 실행은 확인하지 못했다.
+- 독립 검수(작성자 · 설계자와 다른 세션: 연구실 계정 Claude Opus 4.8, 변경분 586줄과 호출 경로를 읽기 전용으로 검토, 렌즈 8개 = gradient 결선 · 죽은 분기 · forward 사이 상태 · 인덱스 규약 · config 전달 · 학습/평가 모드와 dtype · DDP/체크포인트 · 분석 도구 상호작용): 운용 전 고칠 결함 없음. 지적 1건(탭이 0개인 config 에서 사전 패스가 `last_taps=None` 으로 죽는다)은 생성자가 SGA 에 탭 4개를 요구하므로(`semseg/models/reliadino/model.py:1166`) 생길 수 없다.
+- 알려진 한계: 적용 센서가 정확히 2개면 출처 softmax 의 입력이 1채널이라 그 로짓의 gradient 가 항상 0 이다(이 실험은 4센서라 해당 없음).
+- 측정기 `tools/probe_sensor_reliance.py`: 교환 모델은 사전 패스 때문에 인코더 호출이 두 배가 되므로 누출을 본 루프의 호출로 재게 고쳤다. 변조는 머리 출력의 18 ~ 27 채널만 읽는다.

@@ -99,7 +99,7 @@ def _read_sga_guidance(sga, apply_indices):
     om = {key: om_stash[key].detach().float().cpu() for key in keys}
     off = np.array([[float(om[s, k][:, :18].abs().mean()) for k in range(4)]
                     for s in apply_indices], dtype=np.float64)
-    mod = np.array([[float((2 * torch.sigmoid(om[s, k][:, 18:])).mean())
+    mod = np.array([[float((2 * torch.sigmoid(om[s, k][:, 18:27])).mean())
                      for k in range(4)] for s in apply_indices], dtype=np.float64)
     spread = np.full(4, np.nan, dtype=np.float64)
     if len(apply_indices) > 1:
@@ -116,7 +116,7 @@ def _sga_guidance_response(clean_om, cond_om, apply_indices, modulation):
     resp = np.empty(len(apply_indices), dtype=np.float64)
     for pos, s in enumerate(apply_indices):
         def _vector(om):
-            parts = [om[s, k][:, 18:] if modulation else om[s, k][:, :18]
+            parts = [om[s, k][:, 18:27] if modulation else om[s, k][:, :18]
                      for k in range(4)]
             if modulation:
                 parts = [2 * torch.sigmoid(part) for part in parts]
@@ -189,6 +189,11 @@ def probe_one(model, core, base_list, modal_names, rmm_ratio, generator):
             with torch.no_grad():
                 model(imgs, multimask_output=True)
             feats = list(captured)
+            # [SGA 값 교환] 교환이 켜진 모델은 센서 루프 전에 어댑터 없는 사전 패스를 한 번 더
+            # 돌아 인코더 호출이 적용 센서 수만큼 늘어난다. 누출은 본 루프(뒤의 M 개)로 잰다.
+            if (getattr(sga, "exchange", "none") != "none"
+                    and len(feats) == M + len(apply_indices)):
+                feats = feats[-M:]
             n_calls = len(feats)
 
             out["n_calls"][cid] = n_calls

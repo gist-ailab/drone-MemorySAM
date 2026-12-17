@@ -204,6 +204,22 @@ def make_toggles(core):
         # 넣어 그 센서에만 어댑터를 끈다(구조 특징 S 는 그대로 — 잔차만 뺀다). restore 는
         # 원래 집합으로 되돌린다. 실제로 걸리는 센서(applies_to True)만 등록한다.
         _sga = _enc.sga
+        if _sga.exchange != 'none':
+            def _sga_xchg_off():
+                saved = _sga._xchg_off
+                _sga._xchg_off = True
+                def restore():
+                    _sga._xchg_off = saved
+                return restore
+            T['sga_xchg_off'] = _sga_xchg_off
+        if _sga.res_gate != 'none':
+            def _sga_gate_off():
+                saved = _sga._gate_off
+                _sga._gate_off = True
+                def restore():
+                    _sga._gate_off = saved
+                return restore
+            T['sga_gate_off'] = _sga_gate_off
         _modal_names = list(getattr(core, 'modalities', []))
 
         def _make_skip(idxset):

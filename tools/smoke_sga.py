@@ -53,14 +53,15 @@ def make_spm(n, seed=1):
 
 
 def make_sga(n, guide, pass_mode, embed_dim, seed=2, apply_indices=None,
-             offset_head='shared', guide_weights=False, guide_contrast=False):
+             offset_head='shared', guide_weights=False, guide_contrast=False,
+             exchange='none', res_gate='none'):
     torch.manual_seed(seed)
     return StructureGuidedAdapter(
         num_modalities=n, embed_dim=embed_dim, bottleneck_dim=SGA_DIM,
         struct_dim=SGA_SDIM, guide=guide, pass_mode=pass_mode, hires_dim=HDIM,
         modal_indices=tuple(range(n)), apply_indices=apply_indices,
         offset_head=offset_head, guide_weights=guide_weights,
-        guide_contrast=guide_contrast)
+        guide_contrast=guide_contrast, exchange=exchange, res_gate=res_gate)
 
 
 def inputs(n, S=128, seed=1234):
@@ -77,6 +78,22 @@ def run_encoder(encoder, spm, xs, uses_stem, capture_taps=True):
             encoder.set_sga_guidance({'pj': pj, 'cache': {}})
         else:
             encoder.set_sga_guidance({'pj': None, 'cache': {}})
+        if sga.exchange != 'none':
+            saved_skip, saved_collect = encoder._sga_skip_point, encoder.collect_taps
+            with torch.no_grad():
+                encoder._sga_skip_point = frozenset(range(len(encoder.tap_layers)))
+                encoder.collect_taps = True
+                try:
+                    src = []
+                    for i in range(len(xs)):
+                        if sga.applies_to(i):
+                            encoder(xs[i], i)
+                            src.append([t.detach() for t in encoder.last_taps])
+                        else:
+                            src.append(None)
+                finally:
+                    encoder._sga_skip_point, encoder.collect_taps = saved_skip, saved_collect
+            encoder._sga_guidance['src'] = src
     outs, taps = [], []
     for i in range(len(xs)):
         outs.append(encoder(xs[i], i))
@@ -1044,6 +1061,192 @@ def test_contrast_autocast():
     print("  [PASS] 대비 autocast bf16: 센서 전용 forward 유한·대비 float32")
 
 
+def _xg_guidance(n, C=16, src=None):
+    pj = [[torch.randn(1, HDIM, size, size) for _ in range(n)]
+          for size in (32, 16, 8, 8)]
+    if src is None:
+        src = [[torch.randn(1, C, 8, 8) for _ in range(4)] for _ in range(n)]
+    return {'pj': pj, 'src': src, 'cache': {}}
+
+
+def test_xg_default_equivalence():
+    a = make_sga(3, 'side', 'offsets', 16, offset_head='per_sensor').state_dict()
+    b = make_sga(3, 'side', 'offsets', 16, offset_head='per_sensor',
+                 exchange='none', res_gate='none').state_dict()
+    assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a), \
+        "교환·게이트 기본값의 state_dict 가 달라졌다"
+    for exchange, gate, channels in (('guided', 'none', 30),
+                                     ('none', 'sensor_softmax', 28),
+                                     ('guided', 'sensor_softmax', 31)):
+        sga = make_sga(3, 'side', 'offsets', 16, offset_head='per_sensor',
+                       exchange=exchange, res_gate=gate)
+        assert all(head.out_channels == channels for ps in sga.P for head in ps)
+        assert ('xchg_gain' in sga.state_dict()) == (exchange == 'guided')
+    print("  [PASS] 교환·게이트 기본값: state_dict 동일·머리 채널·교환 gain 조건부 생성")
+
+
+def test_xg_option_errors():
+    cases = [dict(exchange='guided', offset_head='shared'),
+             dict(res_gate='sensor_softmax', offset_head='shared'),
+             dict(exchange='guided', guide='self'),
+             dict(res_gate='sensor_softmax', pass_mode='values'),
+             dict(exchange='guided', apply_indices=(1,)),
+             dict(res_gate='sensor_softmax', apply_indices=(1,)),
+             dict(exchange='invalid'), dict(res_gate='invalid')]
+    for case in cases:
+        kwargs = dict(guide='side', pass_mode='offsets', offset_head='per_sensor')
+        kwargs.update(case)
+        try:
+            make_sga(2, kwargs.pop('guide'), kwargs.pop('pass_mode'), 16, **kwargs)
+        except ValueError:
+            continue
+        raise AssertionError(f"잘못된 교환·게이트 옵션이 허용됐다: {case}")
+    print("  [PASS] 교환·게이트 옵션 오류: 머리·안내·전달·센서 수·모르는 값 거부")
+
+
+def test_xg_init_equivalence():
+    n = 2
+    enc, spm, xs = make_encoder(n=n), make_spm(n), inputs(n)
+    enc.eval(); spm.eval()
+    base = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                    offset_head='per_sensor').eval()
+    randomize_U(base)
+    _randomize_sensor_heads(base)
+    enc.set_sga(base, 'inblock')
+    with torch.no_grad():
+        ref_out, ref_taps = run_encoder(enc, spm, xs, True)
+    for exchange, gate in (('guided', 'none'), ('none', 'sensor_softmax'),
+                           ('guided', 'sensor_softmax')):
+        alt = make_sga(n, 'side', 'offsets', enc.embed_dim,
+                       offset_head='per_sensor', exchange=exchange,
+                       res_gate=gate).eval()
+        with torch.no_grad():
+            for name, value in alt.state_dict().items():
+                if name.startswith('P.'):
+                    value[:27].copy_(base.state_dict()[name])
+                elif name != 'xchg_gain':
+                    value.copy_(base.state_dict()[name])
+        enc.set_sga(alt, 'inblock')
+        with torch.no_grad():
+            out, taps = run_encoder(enc, spm, xs, True)
+        assert maxabs(ref_out, out) <= 1e-6 and taps_maxabs(ref_taps, taps) <= 1e-6, \
+            f"초기 출력·탭 등가 실패: {exchange}/{gate}"
+    print("  [PASS] 교환·게이트 초기 등가: 단독·병용 출력과 탭 1e-6 이내")
+
+
+def test_gate_coupling():
+    sga = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                   res_gate='sensor_softmax').eval()
+    randomize_U(sga)
+    _randomize_sensor_heads(sga)
+    sga.stash_guidance = True
+    X = torch.randn(1, 16, 8, 8)
+    guide = _xg_guidance(2)
+    with torch.no_grad():
+        before = [sga.apply(X, s, k, guide) for k in range(4) for s in range(2)]
+        for k in range(4):
+            assert torch.allclose(sga._last_gate[0, k] + sga._last_gate[1, k],
+                                  torch.full_like(sga._last_gate[0, k], 2), atol=1e-4)
+            sga.P[1][k].bias[sga._ch_gate].add_(2)
+        after = [sga.apply(X, 0, k, {'pj': guide['pj'], 'cache': {}})
+                 for k in range(4)]
+        assert any(not torch.allclose(before[2*k], after[k], atol=1e-6)
+                   for k in range(4)), "다른 센서 게이트가 센서 0 에 영향이 없다"
+        sga._gate_off = True
+        off_before = sga.apply(X, 0, 0, {'pj': guide['pj'], 'cache': {}})
+        sga.P[1][0].bias[sga._ch_gate].add_(10)
+        off_after = sga.apply(X, 0, 0, {'pj': guide['pj'], 'cache': {}})
+        assert torch.equal(off_before, off_after), "게이트 끄기 토글이 작동하지 않는다"
+    print("  [PASS] 세기 게이트 결합: 센서 합 2·다른 센서 영향·끄기 토글")
+
+
+def test_exchange_effect():
+    sga = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                   exchange='guided').eval()
+    randomize_U(sga); _randomize_sensor_heads(sga)
+    sga.stash_guidance = True
+    with torch.no_grad():
+        sga.xchg_gain.fill_(0.8)
+    X = torch.randn(1, 16, 8, 8)
+    guide = _xg_guidance(2)
+    changed = [list(sensor) for sensor in guide['src']]
+    changed[1][0] = changed[1][0] + 4
+    def apply(sensor, src):
+        return sga.apply(X, sensor, 0, {'pj': guide['pj'], 'src': src, 'cache': {}})
+    with torch.no_grad():
+        base0, base1 = apply(0, guide['src']), apply(1, guide['src'])
+        a, borrow = sga._last_route[1, 0]
+        assert torch.allclose(a.sum(1), torch.ones_like(a[:, 0]), atol=1e-6)
+        assert torch.isfinite(borrow).all()
+        new0, new1 = apply(0, changed), apply(1, changed)
+        assert not torch.allclose(base0, new0, atol=1e-6), "다른 센서 특징의 영향이 없다"
+        assert torch.equal(base1, new1), "자기 src 를 읽었다"
+        sga._xchg_off = True
+        off = apply(0, guide['src'])
+        assert torch.equal(off, apply(0, changed))
+        sga._xchg_off = False
+        assert torch.equal(off, apply(0, None)), "출처 없음에서 교환 항이 남았다"
+    print("  [PASS] 값 교환: 다른 센서만 영향·출처 합 1·끄기/출처 없음")
+
+
+def _xg_grad_case(exchange, gate):
+    n = 3 if exchange != 'none' else 2
+    sga = make_sga(n, 'side', 'offsets', 16, offset_head='per_sensor',
+                   exchange=exchange, res_gate=gate)
+    randomize_U(sga); _randomize_sensor_heads(sga)
+    if exchange != 'none':
+        with torch.no_grad():
+            sga.xchg_gain.fill_(0.5)
+    guide = _xg_guidance(n)
+    X = [torch.randn(1, 16, 8, 8) for _ in range(n)]
+    loss = sum(sga.apply(X[s], s, k, guide).square().mean()
+               for k in range(4) for s in range(n))
+    loss.backward()
+    for name, param in sga.named_parameters():
+        assert _nonzero_grad(param), f"교환·게이트 gradient 없음/0: {name}"
+
+
+def test_exchange_detach_and_grad():
+    _xg_grad_case('guided', 'none')
+    print("  [PASS] 값 교환 gradient: gain·down·머리 포함 전 파라미터 grad≠0")
+
+
+def test_xg_gate_gradient():
+    _xg_grad_case('none', 'sensor_softmax')
+    print("  [PASS] 세기 게이트 gradient: 전 파라미터 grad≠0")
+
+
+def test_xg_autocast():
+    sga = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                   exchange='guided', res_gate='sensor_softmax').eval()
+    randomize_U(sga)
+    with torch.no_grad(), torch.autocast(device_type='cpu', dtype=torch.bfloat16):
+        out = sga.apply(torch.randn(1, 16, 8, 8), 0, 0, _xg_guidance(2))
+    assert torch.isfinite(out.float()).all(), "교환·게이트 autocast 결과에 NaN/Inf"
+    print("  [PASS] 교환·게이트 autocast bf16: forward 유한")
+
+
+def test_xg_stash():
+    sga = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                   exchange='guided', res_gate='sensor_softmax').eval()
+    X = torch.randn(1, 16, 8, 8)
+    def run():
+        guide = _xg_guidance(2)
+        for k in range(4):
+            for s in range(2):
+                sga.apply(X, s, k, guide)
+    with torch.no_grad():
+        run()
+        assert sga._last_route is None and sga._last_gate is None
+        sga.stash_guidance = True
+        sga._reset_stash(); run()
+        expected = {(s, k) for s in range(2) for k in range(4)}
+        assert set(sga._last_route) == expected and set(sga._last_gate) == expected
+    sga.train(); sga._reset_stash(); run()
+    assert sga._last_route is None and sga._last_gate is None
+    print("  [PASS] 교환·게이트 stash: 평가 선택 시 전 센서·지점, 기본·학습 시 없음")
+
+
 def main():
     torch.set_num_threads(1)
     print("[SGA SMOKE]")
@@ -1079,6 +1282,15 @@ def main():
     test_contrast_gradient()
     test_contrast_option_errors()
     test_contrast_autocast()
+    test_xg_default_equivalence()
+    test_xg_option_errors()
+    test_xg_init_equivalence()
+    test_gate_coupling()
+    test_exchange_effect()
+    test_exchange_detach_and_grad()
+    test_xg_gate_gradient()
+    test_xg_autocast()
+    test_xg_stash()
     print("ALL PASS")
     return 0
 

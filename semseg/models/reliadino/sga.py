@@ -134,14 +134,19 @@ class StructureGuidedAdapter(nn.Module):
         guide_contrast=True 면 c2·c3 국소 대비 Cg 를 파라미터·gradient 없이 계산해
         G=[S, Wg(있을 때), Cg] 순서로 쓴다.
       · values  : Y=conv3x3[k](Gv[k](S))(곁가지 값 주입, 대조군; GUIDE=side 만 허용).
-    두 경우 모두 X ← X + alpha[k]·U[s][k](GELU(LN2d(Y))), U·P 0 초기화."""
+    두 경우 모두 X ← X + alpha[k]·U[s][k](GELU(LN2d(Y))), U·P 0 초기화.
+    exchange='guided' 는 다른 센서의 어댑터 적용 전 백본 탭 특징을 detach 한 사전 패스
+    guidance['src'] 에서 읽어 병목 값을 섞는다. res_gate='sensor_softmax' 는 잔차 세기를
+    센서 축 softmax 로 묶는다. 센서별 머리 채널은 [0:18] 오프셋, [18:27] 변조,
+    [27:27+A-1] 출처, 그 다음 1채널 빌림, 마지막 선택 1채널 게이트 순서다."""
 
     def __init__(self, num_modalities: int, embed_dim: int, bottleneck_dim: int,
                  struct_dim: int, guide: str, pass_mode: str,
                  hires_dim: int = 0, modal_indices: Optional[Sequence[int]] = None,
                  apply_indices: Optional[Sequence[int]] = None,
                  norm: str = 'gn', offset_head: str = 'shared',
-                 guide_weights: bool = False, guide_contrast: bool = False):
+                 guide_weights: bool = False, guide_contrast: bool = False,
+                 exchange: str = 'none', res_gate: str = 'none'):
         super().__init__()
         self.num_modalities = int(num_modalities)
         self.embed_dim = int(embed_dim)          # C
@@ -152,6 +157,12 @@ class StructureGuidedAdapter(nn.Module):
         self.offset_head = str(offset_head).lower()
         self.guide_weights = bool(guide_weights)
         self.guide_contrast = bool(guide_contrast)
+        self.exchange = str(exchange).lower()
+        self.res_gate = str(res_gate).lower()
+        if self.exchange not in ('none', 'guided'):
+            raise ValueError(f"[SGA] EXCHANGE 는 none|guided 이어야 한다 (got {exchange!r}).")
+        if self.res_gate not in ('none', 'sensor_softmax'):
+            raise ValueError(f"[SGA] RES_GATE 는 none|sensor_softmax 이어야 한다 (got {res_gate!r}).")
         if self.guide not in ('side', 'self', 'side_private'):
             raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 (got {guide!r}).")
         if self.pass_mode not in ('offsets', 'values'):
@@ -200,6 +211,17 @@ class StructureGuidedAdapter(nn.Module):
                         f"(num_modalities={self.num_modalities}).")
             self.apply_indices = tuple(sorted(_ai))
 
+        if (self.exchange != 'none' or self.res_gate != 'none') and (
+                self.offset_head != 'per_sensor' or self.guide != 'side'
+                or self.pass_mode != 'offsets' or len(self.apply_indices) < 2):
+            raise ValueError("[SGA] EXCHANGE/RES_GATE 는 OFFSET_HEAD=per_sensor, "
+                             "GUIDE=side, PASS=offsets, 적용 센서 2개 이상만 허용한다.")
+        A = len(self.apply_indices)
+        self._ch_route = slice(27, 27 + A - 1) if self.exchange != 'none' else None
+        self._ch_borrow = (27 + A - 1) if self.exchange != 'none' else None
+        self._ch_gate = (27 + A) if self.res_gate != 'none' and self.exchange != 'none' else (
+            27 if self.res_gate != 'none' else None)
+
         C, DIM = self.embed_dim, self.dim
         # 센서 전용 up 투영 U[s][k] — GELU(LN2d(Y)) 뒤 DIM→C, weight·bias 0(초기 잔차 0).
         # 걸지 않는 센서 자리에는 빈 nn.ModuleList() 를 둬 파라미터·state_dict 키가 없다.
@@ -218,15 +240,17 @@ class StructureGuidedAdapter(nn.Module):
                     for _ in range(4))
                  if s in self.apply_indices else nn.ModuleList())
                 for s in range(self.num_modalities))
-            # 오프셋·변조 예측 conv P[k] — 3×3, 출력 27(오프셋 18 + 변조 9), 0 초기화.
+            # 오프셋·변조 예측 conv P[k] — 기본 출력 27, 0 초기화.
             p_in = ((DIM if self.guide == 'self' else self.struct_dim)
                     + self.n_weight_ch + self.n_contrast_ch)
+            p_out = 27 + (A if self.exchange != 'none' else 0) + (
+                1 if self.res_gate != 'none' else 0)
             if self.offset_head == 'shared':
-                self.P = nn.ModuleList(nn.Conv2d(p_in, 27, 3, padding=1) for _ in range(4))
+                self.P = nn.ModuleList(nn.Conv2d(p_in, p_out, 3, padding=1) for _ in range(4))
                 heads = self.P
             else:
                 self.P = nn.ModuleList(
-                    (nn.ModuleList(nn.Conv2d(p_in, 27, 3, padding=1) for _ in range(4))
+                    (nn.ModuleList(nn.Conv2d(p_in, p_out, 3, padding=1) for _ in range(4))
                      if s in self.apply_indices else nn.ModuleList())
                     for s in range(self.num_modalities))
                 heads = (conv for per_sensor in self.P for conv in per_sensor)
@@ -259,6 +283,12 @@ class StructureGuidedAdapter(nn.Module):
         self.stash_guidance = False
         self._last_om: Optional[Dict] = None
         self._last_contrast: Optional[torch.Tensor] = None
+        self._last_route: Optional[Dict] = None
+        self._last_gate: Optional[Dict] = None
+        self._xchg_off = False
+        self._gate_off = False
+        if self.exchange != 'none':
+            self.xchg_gain = nn.Parameter(torch.zeros(4))
 
     @staticmethod
     def _make_up(dim_in: int, dim_out: int) -> nn.Module:
@@ -272,6 +302,8 @@ class StructureGuidedAdapter(nn.Module):
         self._last_offset_absmean = None
         self._last_om = None
         self._last_contrast = None
+        self._last_route = None
+        self._last_gate = None
 
     def _deform(self, inp: torch.Tensor, offset: torch.Tensor, weight: torch.Tensor,
                 mask: torch.Tensor) -> torch.Tensor:
@@ -367,11 +399,44 @@ class StructureGuidedAdapter(nn.Module):
             else:   # side_private
                 pos = self.modal_indices.index(modality_idx)
                 G = self._structure_private(guidance, pos, (h, w))
-            om = (self.P[k](G) if self.offset_head == 'shared'
-                  else self.P[modality_idx][k](G))             # (B, 27, h, w)
+            if self.res_gate != 'none':
+                # 같은 지점의 모든 센서 머리를 한 번만 계산한다. G 는 백본 X 와 무관하다.
+                heads = guidance['cache'].setdefault('heads', {})
+                if k not in heads:
+                    heads[k] = {s: self.P[s][k](G) for s in self.apply_indices}
+                om = heads[k][modality_idx]
+            else:
+                om = (self.P[k](G) if self.offset_head == 'shared'
+                      else self.P[modality_idx][k](G))
             offset = om[:, :18]
-            mask = 2.0 * torch.sigmoid(om[:, 18:])
-            Y = self._deform(B_s, offset, self.W[k], mask)    # (B, DIM, h, w)
+            mask = 2.0 * torch.sigmoid(om[:, 18:27])
+            Z = B_s
+            if self.exchange != 'none' and not self._xchg_off and guidance.get('src') is not None:
+                src = guidance['src']
+                others = [s for s in self.apply_indices if s != modality_idx]
+                a = F.softmax(om[:, self._ch_route], dim=1)
+                borrow = 2.0 * torch.sigmoid(om[:, self._ch_borrow:self._ch_borrow + 1])
+                codes = guidance['cache'].setdefault('codes', {})
+                mix = None
+                for pos, sensor in enumerate(others):
+                    key = (sensor, k)
+                    if key not in codes:
+                        source = src[sensor][k]
+                        if source.shape[-2:] != X.shape[-2:]:
+                            raise ValueError(
+                                f"[SGA] src[{sensor}][{k}] 공간 크기 {tuple(source.shape[-2:])}"
+                                f" 가 입력 {tuple(X.shape[-2:])} 와 다르다.")
+                        codes[key] = self.down[sensor][k](
+                            source.detach().to(device=X.device, dtype=X.dtype))
+                    term = a[:, pos:pos + 1].to(codes[key].dtype) * codes[key]
+                    mix = term if mix is None else mix + term
+                Z = B_s + self.xchg_gain[k].to(B_s.dtype) * borrow.to(B_s.dtype) * mix
+                if not self.training and self.stash_guidance:
+                    if self._last_route is None:
+                        self._last_route = {}
+                    self._last_route[(int(modality_idx), int(k))] = (
+                        a.detach().float(), borrow.detach().float())
+            Y = self._deform(Z, offset, self.W[k], mask)    # (B, DIM, h, w)
             if not self.training:                             # 분석용 stash(eval)
                 if self.stash_guidance:
                     if self._last_om is None:
@@ -384,4 +449,18 @@ class StructureGuidedAdapter(nn.Module):
             S = self._structure_side(guidance, (h, w))
             Y = self.conv3x3[k](self.Gv[k](S))                # (B, DIM, h, w)
         upd = self.up[modality_idx][k](Y)                     # (B, C, h, w)
+        if self.res_gate != 'none':
+            if self._gate_off:
+                gate = torch.ones_like(upd[:, :1])
+            else:
+                logits = torch.stack([
+                    guidance['cache']['heads'][k][s][:, self._ch_gate:self._ch_gate + 1]
+                    for s in self.apply_indices], dim=1)
+                gates = float(len(self.apply_indices)) * F.softmax(logits, dim=1)
+                gate = gates[:, self.apply_indices.index(modality_idx)].to(upd.dtype)
+            if not self.training and self.stash_guidance:
+                if self._last_gate is None:
+                    self._last_gate = {}
+                self._last_gate[(int(modality_idx), int(k))] = gate.detach().float()
+            return X + self.alpha[k].to(upd.dtype) * gate * upd
         return X + self.alpha[k].to(upd.dtype) * upd
