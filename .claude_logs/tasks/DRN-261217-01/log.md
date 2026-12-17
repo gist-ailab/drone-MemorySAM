@@ -3,6 +3,7 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 | 날짜 | 작업·실행 | 결과 파일 경로 | 메모 |
 | --- | --- | --- | --- |
 | 2026-12-17 | 비교 · 구현 · 검수 · 등록 · 설정(세션 "mmsam \| manuscript discussion", method) | `configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaPerCXL_s2_768.yaml` | 아래 2026-12-17 절 |
+| 2026-12-17 18:28 | 기동(manager, amphibious-demo GPU0, RTX 5090 단독) | `configs/amphibious-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaPerCXL_s2_768.yaml`(develop b45df84) | 아래 "2026-12-17 기동" 절 |
 
 ## 2026-12-17 구현과 검수
 
@@ -20,3 +21,11 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 독립 검수(작성자 · 설계자와 다른 세션: 연구실 계정 Claude Opus 4.8, 변경분 586줄과 호출 경로를 읽기 전용으로 검토, 렌즈 8개 = gradient 결선 · 죽은 분기 · forward 사이 상태 · 인덱스 규약 · config 전달 · 학습/평가 모드와 dtype · DDP/체크포인트 · 분석 도구 상호작용): 운용 전 고칠 결함 없음. 지적 1건(탭이 0개인 config 에서 사전 패스가 `last_taps=None` 으로 죽는다)은 생성자가 SGA 에 탭 4개를 요구하므로(`semseg/models/reliadino/model.py:1166`) 생길 수 없다.
 - 알려진 한계: 적용 센서가 정확히 2개면 출처 softmax 의 입력이 1채널이라 그 로짓의 gradient 가 항상 0 이다(이 실험은 4센서라 해당 없음).
 - 측정기 `tools/probe_sensor_reliance.py`: 교환 모델은 사전 패스 때문에 인코더 호출이 두 배가 되므로 누출을 본 루프의 호출로 재게 고쳤다. 변조는 머리 출력의 18 ~ 27 채널만 읽는다.
+
+## 2026-12-17 기동 (manager 보고를 이 세션이 검토)
+
+- 배치: amphibious-demo GPU0, 별도 코드 폴더(develop b45df84 = 1b702f3 + amphibious 경로 config). manager 가 올린 파일 6개의 md5 가 이 문서 커밋의 값과 일치한다고 보고했다.
+- config 대조(이 세션, 키 단위): amphibious 판은 등록 config 와 `DATASET.ROOT` · `TEST.FILE` · `SAVE_DIR` 세 키만 다르고 `MODEL.SGA` 블록이 같다.
+- 기동 확인값(manager 보고, 12-17 18:28 기동): `[SGA] … params=1,860,712 apply=img,lidar,event,radar offset_head=per_sensor guide_weights=False guide_contrast=True exchange=guided res_gate=none`, `total_trainable=75,823,557`, `backbone=vit_large_patch16_dinov3`. plan.md 4절의 기대값과 같다.
+- 진행(manager 보고): 오류 없이 epoch 1 의 117/1500, 2.73 it/s(40 epoch 약 6시간), 메모리 19.7GB. 기준 구성(센서별 안내 판)은 drone-demo 에서 다른 작업과 함께 돌며 2.3 it/s 였으므로 속도를 직접 비교할 수 없다.
+- 이 세션은 서버 로그를 직접 보지 않았다. 첫 val 통과와 첫 체크포인트(epoch 5)의 `encoder.sga.xchg_gain` 은 manager 가 보내기로 했다.

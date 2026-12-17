@@ -14,6 +14,9 @@ period: 2026-07-01 ~ 2026-12-31
 - 센서별 안내 판의 기제 측정: 머리는 수렴하지 않았고(퍼짐 1.1 이상) RGB 가 빠지면 네 센서의 안내가 모두 바뀐다(0.79). 정보는 전달됐으나 예측은 공유 안내판보다 좋아지지 않았다.
 - 도구: `tools/module_ablation.py --zero-modals`(5898a1b). DRN-261216-02 의 기준을 결과 전에 같은 해상도 규칙으로 고쳐 남겼다(`lab-plan edit`).
 - 넘긴 inbox: manager `20261217-055854-request-a22fbcdc`, specialist-paper `20261217-055929-note-1fdb846f`.
+- (오후) user 지시("1,2랑 유사한거같은데 fable 사용해서 비교해봐")에 따라 "한 센서가 다른 센서에 영향을 주는" 두 안을 비교했다(`decisions/2026-12-17-sga-cross-sensor-influence-options.md`). 값 교환은 다른 센서의 어댑터 적용 전 특징을 받는 센서의 병목에 위치별 무게로 섞고, 세기 합의는 각 센서의 보정 세기만 센서 축 softmax 로 묶는다. 세기 합의는 값 교환의 일부이고 가설 대장 H32 의 재시도 금지 문구에 해당한다.
+- 구현(develop 1b702f3): `MODEL.SGA.EXCHANGE`(none|guided) · `RES_GATE`(none|sensor_softmax), 분석 토글 `sga_xchg_off` · `sga_gate_off`. 기존 설정 10종의 state_dict 는 변경 전과 같다. CPU 검수와 독립 검수 통과, GPU 실행은 미확인.
+- 등록: DRN-261217-01(값 교환, MUSES 4센서 ViT-L s2, queued, 기동 요청 inbox manager `20261217-173233-launch_request-a908e89a`), DRN-261217-02(세기 게이트, idea, user 동의 전 보류).
 
 ## 2026-12-16 — 구조 안내 어댑터(SGA): RGB 제외판 기각, 진단 정리, 센서별 안내 판 구현·등록 (세션 "mmsam | manuscript discussion", method)
 - user 가 이 세션을 method 로 지정했다("너가 메소드 세션이야 너가 하면 되"). `meta/roles.md` 에 반영.
@@ -35,6 +38,7 @@ period: 2026-07-01 ~ 2026-12-31
 - 기록: `infra/server-storage-map.md`(신설, §5 결과·§6 홈 조사·§7 홈 이관), `infra/artifact-locations.md` §2c, 도구 `scripts/nas_verified_move.sh`.
 
 ## 2026-10-01 — P56-B/C 기동 상세 (감시 세션, current.md 8KB 상한 준수 위해 여기로 이관)
+- (2026-12-17 에 current.md ④ 의 "실행 중" 줄을 그대로 옮김. 세 실험은 10-04~08 에 종료 · 기각됐다) P56-A(모달충돌학습) hpca100 s821 GPU1(ep20)·s902 GPU2(ep17) — ISSUE-040(2장 DDP 정체)로 10-01 10:02 1장 원복, ETA 10-03 22시경. P56-B(거리조건화attn) s821 hpca100 GPU3·s902 yeon GPU1. P56-C(상태조건부LoRA) s821 yeon GPU0·s902 yeon GPU2. 설계서 decisions/2026-09-30-p56-bc.
 - **P56-C 시드821**: yeon GPU0 최초 기동(09-30 21:4x KST)이 교사 아키텍처 버그로 무효 — 교사가 학생과 같은 state_routed 아키텍처로 빌드돼 블록7~24 LoRA 없이 로드(`missing=151 unexpected=72`), KD 목표 오염. `train_reliadino.py` 수정(교사는 항상 E1 아키텍처로 빌드, 키 불일치 시 즉시 RuntimeError, `tools/tests/test_teacher_arch.py` 추가, develop 1f9b83a) 후 같은 GPU0에서 kill+재기동(22:31 KST), `missing=0 unexpected=0` 확인. 무효 런 산출물은 `..._P56C_invalid_teacher_20260930`로 보존(삭제 안 함). P56-B는 교사 missing=2(RangeBias만 빠짐, λ≈0)라 애초 유효, 영향 없음.
 - **P56-B/C 시드902**: 생각정리 세션 지시(10-01) — "둘째 시드는 P56-A 판정 뒤" 게이트는 GPU 부족을 전제로 한 순서였고, yeon에 7장 빈 GPU가 생겨 사전등록·레시피 그대로 2시드 평균 판정으로 앞당김. config는 hpca100 seed902 원본(이미 존재)에서 SAVE_DIR·DATASET.ROOT·TEST.FILE·TEACHER_CKPT 4키만 yeon 경로로 교체(YAML dict 비교로 그 외 키 동일 검증, develop eb28f76). yeon 체크아웃에 unstaged 핵심 모델 파일(encoder/fusion/model/train_reliadino) + untracked `p56c_router.py` 등이 있어(판정 세션 확인: 전부 develop에 이미 있고 파일단위 전송본이라 untracked로 보일 뿐) git merge 대신 config 2개만 scp로 전송. P56-B s902 yeon GPU1, P56-C s902 yeon GPU2, 04:11:03/04:11:08 KST 기동, 교사 로드 `missing=0 unexpected=0` 양쪽 확인, 검증 4항목(파라미터 수·에러 없음·iter 전진·GPU 활성화 메모리) 전부 PASS.
 - **N-RGBX-T**(DRN-261001-02): bengio 최초 1GPU×3병렬로 잘못 기동(04:21:38 KST) → 생각정리 세션이 user 직접 승인으로 4GPU DDP 순차연쇄 지시 → 65초 시점 kill(손실 없음) → GPU1,2,3,5 DDP 연쇄 재기동(04:25:48 KST, tmux `n_rgbx_t_chain`). eff-batch 16은 train_reliadino.py가 world_size로 accumulation을 자동 계산(`ceil(16/(BS×world_size))`)해 config 수정 불필요, BS=1 그대로 유지.
