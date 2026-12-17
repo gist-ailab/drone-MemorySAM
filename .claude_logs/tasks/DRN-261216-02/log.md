@@ -19,3 +19,9 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - manager 보고: 23:16 기동, `[SGA] … params=1,782,308 apply=img,lidar,event,radar offset_head=per_sensor guide_weights=False guide_contrast=True`, `total_trainable=75,745,153`, 오류 없이 진행(05:50 에 epoch 35/40). GPU 에서의 실행이 확인됐다.
 - DRN-261216-01(RGB 전용판) 결과를 받아 근거 문서를 썼다(`tasks/DRN-261216-01/analysis.md`). 그 과정에서 전 센서 공유 안내판의 결측 값이 1024, 나머지 판은 1536 에서 잰 값임을 확인했다. 이 항목의 기준값도 영향을 받아 plan.md 정정 절에 같은 해상도 규칙을 적고 `lab-plan edit` 로 남겼다.
 - 추가한 도구 옵션: `tools/module_ablation.py --zero-modals <센서 이름>`(고른 센서의 입력을 0 으로 채운 채 base 와 토글을 돌린다). 새 인자를 주지 않으면 출력이 변경 전과 같다(같은 체크포인트로 JSON 대조).
+
+## 2026-12-17 낮: 결과와 판정 제안
+
+- 학습 06:48 완주(40 epoch), 평가 체인 11:11 종료, 반대 해상도의 결측 표 12:02 종료(manager). 결과 파일은 drone-demo `analysis_logs/muses_sgaPerCL_s2_20261216/`.
+- 이 세션이 서버의 chain.log 와 두 summary.csv 를 읽기 전용으로 직접 읽어 값을 옮겼다(전체 표는 sonnet 조회 에이전트가 가져왔고 핵심 값은 직접 대조).
+- 사전 반증 조건 둘에 두 해상도 모두 해당한다. 판정 제안 = 기각. 근거 `analysis.md`.
