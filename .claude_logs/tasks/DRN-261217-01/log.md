@@ -29,3 +29,9 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 기동 확인값(manager 보고, 12-17 18:28 기동): `[SGA] … params=1,860,712 apply=img,lidar,event,radar offset_head=per_sensor guide_weights=False guide_contrast=True exchange=guided res_gate=none`, `total_trainable=75,823,557`, `backbone=vit_large_patch16_dinov3`. plan.md 4절의 기대값과 같다.
 - 진행(manager 보고): 오류 없이 epoch 1 의 117/1500, 2.73 it/s(40 epoch 약 6시간), 메모리 19.7GB. 기준 구성(센서별 안내 판)은 drone-demo 에서 다른 작업과 함께 돌며 2.3 it/s 였으므로 속도를 직접 비교할 수 없다.
 - 이 세션은 서버 로그를 직접 보지 않았다. 첫 val 통과와 첫 체크포인트(epoch 5)의 `encoder.sga.xchg_gain` 은 manager 가 보내기로 했다.
+
+## 2026-12-17 19:17 조기 점검 (epoch 5, manager 보고를 이 세션이 판독)
+
+- 첫 val 통과: `[Val] epoch:5 mIoU: 66.92 Best: 66.92`(학습기 방식, 768). 오류 · OOM 없음. 같은 epoch 의 비교값은 RGB 제외판(DRN-261215-02)의 67.63 하나뿐이다. 중간 값으로 판정하지 않는다.
+- 교환 세기 `encoder.sga.xchg_gain`: epoch 1 끝 [−0.00205, −0.00155, −0.00569, −0.00092] → epoch 5 [0.00067, −0.00172, −0.06342, 0.01086]. 원소는 삽입 지점 순서다(`MODEL.TAPS.LAYERS` = 블록 6 · 12 · 18 · 24 뒤, `semseg/models/reliadino/sga.py` 의 `xchg_gain[k]`). 센서 순서가 아니다.
+- 읽기(판정 아님): 값이 0 에서 움직였으므로 gradient 경로는 살아 있다. 크기는 작다. 학습률(`LR` 6e-4, 준비 구간에서는 그 0.1배부터)로 7,500 step 을 한 방향으로 밀었다면 갈 수 있는 거리(0.45 ~ 4.5)에 비해 셋째 지점(블록 18 뒤)이 0.063, 나머지는 0.011 이하다. epoch 5 까지는 교환 경로가 거의 쓰이지 않았다. 셋째 지점만 한 방향(음수)으로 꾸준히 커지고 있다(부호는 뒤의 가중치가 흡수하므로 의미가 없다). 최종 체크포인트의 값과 교환을 끈 토글(`sga_xchg_off`)로 다시 본다.
