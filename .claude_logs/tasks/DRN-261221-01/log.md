@@ -22,3 +22,10 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 알려진 성질: 지점별 배율 `rel_sharp` 는 모든 센서의 신뢰도가 같을 때(초기 상태) gradient 가 0 이다. 머리가 센서마다 다른 값을 내기 시작하면 gradient 가 생긴다.
 - 기동 확인값(허브 CPU 에서 이 config 로 MUSES ViT-L 모델을 만들어 확인): `[SGA] guide=side pass=offsets placement=inblock dim=32 struct_dim=128 params=2,087,100 apply=img,lidar,event,radar offset_head=per_sensor guide_weights=False guide_contrast=True exchange=reliability res_gate=none rel_head=private rel_target=featdist rel_sup_w=0.2 rel_detach=True restore_w=0.0`, `total_trainable=76,049,945`. 같은 모델로 손상 입력(센서 하나 통째 결측) 학습 forward + backward 를 한 번 돌렸다: 손실 유한, `sga_rel` 0.1214, 어댑터의 모든 파라미터가 gradient 를 받는다.
 - GPU 실행은 확인하지 못했다.
+
+## 2026-12-21 기동 동의와 요청
+
+- user 동의(이 세션에 직접, 2026-12-21 저녁): "응 그렇게 진행해줘". 물은 내용 = 팔 A · 팔 B · 여지 확인 런을 순서대로 기동하도록 monitoring 세션에 요청하는 것, drone-demo 디스크 정리(NAS 사본 `ckpt_diag` 22G 삭제, 12월 학습 출력 폴더의 최고 체크포인트를 NAS 로 옮긴 뒤 나머지 삭제).
+- lab-plan 상태 idea → queued. manager 에 기동 요청: 수신함 `20261221-175945-launch_request-bd2d741a`.
+- 자리: 요청 시점(17:48 ~ 17:51 조회)에 빈 GPU 가 없었다. drone-demo 에서 값 교환 판(DRN-261217-01) 강건 평가(user 요청 수치, 끊지 않음)와 analysis 의 출처 무게 통계가 끝난 뒤 팔 A → 팔 B → 여지 확인 순서로 잇는다. amphibious-demo 가 먼저 비고 디스크가 확보되면 여지 확인은 그쪽에서 병렬로 돌린다.
+- drone-demo 디스크 여유는 요청 시점에 660MB 였다. 기동 전에 위 정리가 필요하다.
