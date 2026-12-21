@@ -146,7 +146,9 @@ class StructureGuidedAdapter(nn.Module):
                  apply_indices: Optional[Sequence[int]] = None,
                  norm: str = 'gn', offset_head: str = 'shared',
                  guide_weights: bool = False, guide_contrast: bool = False,
-                 exchange: str = 'none', res_gate: str = 'none'):
+                 exchange: str = 'none', res_gate: str = 'none',
+                 rel_head: str = 'none', rel_detach: bool = True,
+                 rel_self_bias: float = 4.0, rel_sharp: float = 1.0):
         super().__init__()
         self.num_modalities = int(num_modalities)
         self.embed_dim = int(embed_dim)          # C
@@ -159,10 +161,16 @@ class StructureGuidedAdapter(nn.Module):
         self.guide_contrast = bool(guide_contrast)
         self.exchange = str(exchange).lower()
         self.res_gate = str(res_gate).lower()
-        if self.exchange not in ('none', 'guided'):
-            raise ValueError(f"[SGA] EXCHANGE 는 none|guided 이어야 한다 (got {exchange!r}).")
-        if self.res_gate not in ('none', 'sensor_softmax'):
-            raise ValueError(f"[SGA] RES_GATE 는 none|sensor_softmax 이어야 한다 (got {res_gate!r}).")
+        self.rel_head = str(rel_head).lower()
+        self.rel_detach = bool(rel_detach)
+        if self.exchange not in ('none', 'guided', 'reliability'):
+            raise ValueError(f"[SGA] EXCHANGE 는 none|guided|reliability 이어야 한다 (got {exchange!r}).")
+        if self.res_gate not in ('none', 'sensor_softmax', 'reliability'):
+            raise ValueError(f"[SGA] RES_GATE 는 none|sensor_softmax|reliability 이어야 한다 (got {res_gate!r}).")
+        if self.rel_head not in ('none', 'private'):
+            raise ValueError(f"[SGA] REL_HEAD 는 none|private 이어야 한다 (got {rel_head!r}).")
+        if (self.exchange == 'reliability' or self.res_gate == 'reliability') and self.rel_head == 'none':
+            raise ValueError('[SGA] 신뢰도 교환·게이트는 REL_HEAD=private 를 요구한다.')
         if self.guide not in ('side', 'self', 'side_private'):
             raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 (got {guide!r}).")
         if self.pass_mode not in ('offsets', 'values'):
@@ -211,16 +219,21 @@ class StructureGuidedAdapter(nn.Module):
                         f"(num_modalities={self.num_modalities}).")
             self.apply_indices = tuple(sorted(_ai))
 
-        if (self.exchange != 'none' or self.res_gate != 'none') and (
+        if (self.exchange != 'none' or self.res_gate != 'none' or self.rel_head != 'none') and (
                 self.offset_head != 'per_sensor' or self.guide != 'side'
                 or self.pass_mode != 'offsets' or len(self.apply_indices) < 2):
             raise ValueError("[SGA] EXCHANGE/RES_GATE 는 OFFSET_HEAD=per_sensor, "
                              "GUIDE=side, PASS=offsets, 적용 센서 2개 이상만 허용한다.")
+        if self.rel_head != 'none' and not set(self.apply_indices) <= set(self.modal_indices):
+            # 신뢰도 머리는 센서 자신의 구조 특징(pj)을 입력으로 쓴다. stem 이 그 센서를 덮지 않으면
+            # 첫 forward 에서야 인덱스 오류가 난다. 생성 시점에 막는다.
+            raise ValueError(
+                "[SGA] REL_HEAD 는 적용 센서가 모두 HIRES_ADAPTER.MODALS 에 들어 있어야 한다"
+                f"(apply_indices={tuple(self.apply_indices)}, modal_indices={tuple(self.modal_indices)}).")
         A = len(self.apply_indices)
-        self._ch_route = slice(27, 27 + A - 1) if self.exchange != 'none' else None
-        self._ch_borrow = (27 + A - 1) if self.exchange != 'none' else None
-        self._ch_gate = (27 + A) if self.res_gate != 'none' and self.exchange != 'none' else (
-            27 if self.res_gate != 'none' else None)
+        self._ch_route = slice(27, 27 + A - 1) if self.exchange == 'guided' else None
+        self._ch_borrow = (27 + A - 1) if self.exchange == 'guided' else None
+        self._ch_gate = (27 + A if self.exchange == 'guided' else 27) if self.res_gate == 'sensor_softmax' else None
 
         C, DIM = self.embed_dim, self.dim
         # 센서 전용 up 투영 U[s][k] — GELU(LN2d(Y)) 뒤 DIM→C, weight·bias 0(초기 잔차 0).
@@ -243,8 +256,8 @@ class StructureGuidedAdapter(nn.Module):
             # 오프셋·변조 예측 conv P[k] — 기본 출력 27, 0 초기화.
             p_in = ((DIM if self.guide == 'self' else self.struct_dim)
                     + self.n_weight_ch + self.n_contrast_ch)
-            p_out = 27 + (A if self.exchange != 'none' else 0) + (
-                1 if self.res_gate != 'none' else 0)
+            p_out = 27 + (A if self.exchange == 'guided' else 0) + (
+                1 if self.res_gate == 'sensor_softmax' else 0)
             if self.offset_head == 'shared':
                 self.P = nn.ModuleList(nn.Conv2d(p_in, p_out, 3, padding=1) for _ in range(4))
                 heads = self.P
@@ -285,10 +298,34 @@ class StructureGuidedAdapter(nn.Module):
         self._last_contrast: Optional[torch.Tensor] = None
         self._last_route: Optional[Dict] = None
         self._last_gate: Optional[Dict] = None
+        self._last_rel: Optional[torch.Tensor] = None
+        self._last_mixw: Optional[Dict] = None
         self._xchg_off = False
         self._gate_off = False
         if self.exchange != 'none':
-            self.xchg_gain = nn.Parameter(torch.zeros(4))
+            if self.exchange == 'guided':
+                self.xchg_gain = nn.Parameter(torch.zeros(4))
+        # 새 모듈은 기존 모듈의 생성이 끝난 뒤에만 등록한다.
+        if self.rel_head != 'none':
+            g_in = self.struct_dim + self.n_weight_ch + self.n_contrast_ch
+            self.R = nn.ModuleList(
+                (nn.Sequential(nn.Conv2d(g_in + self.struct_dim, 32, 3, padding=1),
+                               nn.GELU(), nn.Conv2d(32, 4, 1))
+                 if s in self.apply_indices else nn.ModuleList())
+                for s in range(self.num_modalities))
+            for s in self.apply_indices:
+                nn.init.zeros_(self.R[s][2].weight)
+                nn.init.constant_(self.R[s][2].bias, 2.0)
+        if self.exchange == 'reliability':
+            self.rel_self_bias = nn.Parameter(torch.full((4,), float(rel_self_bias)))
+            self.rel_sharp = nn.Parameter(torch.full((4,), float(rel_sharp)))
+        if self.res_gate == 'reliability':
+            self.rel_gate_sharp = nn.Parameter(torch.ones(4))
+        self._rel_mode = None
+        self._rel_oracle_missing = frozenset()
+        self._route_oracle_missing = None
+        self._rel_train = None
+        self.restore = False
 
     @staticmethod
     def _make_up(dim_in: int, dim_out: int) -> nn.Module:
@@ -304,6 +341,29 @@ class StructureGuidedAdapter(nn.Module):
         self._last_contrast = None
         self._last_route = None
         self._last_gate = None
+        self._last_rel = None
+        self._last_mixw = None
+
+    def reliability(self, guidance: Dict, target_hw) -> torch.Tensor:
+        cache = guidance['cache']
+        if 'rel' in cache:
+            return cache['rel']
+        G = self._guide_side(guidance, target_hw).detach()
+        rho = torch.stack([
+            self.R[s](torch.cat([
+                G, self._structure_private(guidance, self.modal_indices.index(s), target_hw).detach()
+            ], dim=1)) for s in self.apply_indices], dim=1)
+        if not self.training and self._rel_mode == 'uniform':
+            rho = torch.zeros_like(rho)
+        elif not self.training and self._rel_mode == 'oracle':
+            rho = torch.stack([torch.full_like(rho[:, p], -6.0 if s in self._rel_oracle_missing else 6.0)
+                               for p, s in enumerate(self.apply_indices)], dim=1)
+        cache['rel'] = rho
+        if self.training:
+            self._rel_train = rho
+        elif self.stash_guidance:
+            self._last_rel = rho.detach().float()
+        return rho
 
     def _deform(self, inp: torch.Tensor, offset: torch.Tensor, weight: torch.Tensor,
                 mask: torch.Tensor) -> torch.Tensor:
@@ -399,7 +459,7 @@ class StructureGuidedAdapter(nn.Module):
             else:   # side_private
                 pos = self.modal_indices.index(modality_idx)
                 G = self._structure_private(guidance, pos, (h, w))
-            if self.res_gate != 'none':
+            if self.res_gate == 'sensor_softmax':
                 # 같은 지점의 모든 센서 머리를 한 번만 계산한다. G 는 백본 X 와 무관하다.
                 heads = guidance['cache'].setdefault('heads', {})
                 if k not in heads:
@@ -411,11 +471,41 @@ class StructureGuidedAdapter(nn.Module):
             offset = om[:, :18]
             mask = 2.0 * torch.sigmoid(om[:, 18:27])
             Z = B_s
-            if self.exchange != 'none' and not self._xchg_off and guidance.get('src') is not None:
+            if self.exchange == 'reliability' and not self._xchg_off and guidance.get('src') is not None:
+                rho = self.reliability(guidance, (h, w))[:, :, k]
+                u = (rho.detach() if self.rel_detach else rho).clamp(-6.0, 6.0)
+                ps = self.apply_indices.index(modality_idx)
+                onehot = F.one_hot(torch.tensor(ps, device=X.device), len(self.apply_indices)).to(u.dtype)
+                logits = self.rel_sharp[k] * u + self.rel_self_bias[k] * onehot[None, :, None, None]
+                weights = F.softmax(logits, dim=1).to(B_s.dtype)
+                codes = guidance['cache'].setdefault('codes', {})
+                Z = weights[:, ps:ps+1] * B_s
+                for pj, sensor in enumerate(self.apply_indices):
+                    if sensor == modality_idx:
+                        continue
+                    key = (sensor, k)
+                    if key not in codes:
+                        source = guidance['src'][sensor][k]
+                        if source.shape[-2:] != X.shape[-2:]:
+                            raise ValueError(f"[SGA] src[{sensor}][{k}] 공간 크기 {tuple(source.shape[-2:])} 가 입력 {tuple(X.shape[-2:])} 와 다르다.")
+                        codes[key] = self.down[sensor][k](source.detach().to(device=X.device, dtype=X.dtype))
+                    Z = Z + weights[:, pj:pj+1] * codes[key]
+                if not self.training and self.stash_guidance:
+                    if self._last_mixw is None:
+                        self._last_mixw = {}
+                    self._last_mixw[(int(modality_idx), int(k))] = weights.detach().float()
+            elif self.exchange == 'guided' and not self._xchg_off and guidance.get('src') is not None:
                 src = guidance['src']
                 others = [s for s in self.apply_indices if s != modality_idx]
                 a = F.softmax(om[:, self._ch_route], dim=1)
                 borrow = 2.0 * torch.sigmoid(om[:, self._ch_borrow:self._ch_borrow + 1])
+                if self._route_oracle_missing is not None:
+                    keep = a.new_tensor([float(s not in self._route_oracle_missing) for s in others])[None, :, None, None]
+                    masked = a * keep
+                    a = torch.where(masked.sum(dim=1, keepdim=True) > 0,
+                                    masked / masked.sum(dim=1, keepdim=True).clamp_min(1e-12), a)
+                    if modality_idx in self._route_oracle_missing:
+                        borrow = torch.full_like(borrow, 2.0)
                 codes = guidance['cache'].setdefault('codes', {})
                 mix = None
                 for pos, sensor in enumerate(others):
@@ -452,6 +542,11 @@ class StructureGuidedAdapter(nn.Module):
         if self.res_gate != 'none':
             if self._gate_off:
                 gate = torch.ones_like(upd[:, :1])
+            elif self.res_gate == 'reliability':
+                rho = self.reliability(guidance, (h, w))[:, :, k]
+                u = (rho.detach() if self.rel_detach else rho).clamp(-6.0, 6.0)
+                gates = float(len(self.apply_indices)) * F.softmax(self.rel_gate_sharp[k] * u, dim=1)
+                gate = gates[:, self.apply_indices.index(modality_idx):self.apply_indices.index(modality_idx)+1].to(upd.dtype)
             else:
                 logits = torch.stack([
                     guidance['cache']['heads'][k][s][:, self._ch_gate:self._ch_gate + 1]
@@ -462,5 +557,19 @@ class StructureGuidedAdapter(nn.Module):
                 if self._last_gate is None:
                     self._last_gate = {}
                 self._last_gate[(int(modality_idx), int(k))] = gate.detach().float()
-            return X + self.alpha[k].to(upd.dtype) * gate * upd
-        return X + self.alpha[k].to(upd.dtype) * upd
+            out = X + self.alpha[k].to(upd.dtype) * gate * upd
+        else:
+            out = X + self.alpha[k].to(upd.dtype) * upd
+        if (self.restore and self.training and guidance is not None
+                and guidance.get('clean') is not None and guidance.get('rel_target') is not None
+                and guidance['clean'][modality_idx] is not None):
+            tgt = guidance['clean'][modality_idx][k]
+            if tgt.shape[-2:] != out.shape[-2:]:
+                raise ValueError('[SGA] 복원 목표와 출력의 공간 크기가 다르다.')
+            ps = self.apply_indices.index(modality_idx)
+            m = (guidance['rel_target'][:, ps, k:k+1] < 0.5).float()
+            if m.sum() > 0:
+                cosd = 1 - F.cosine_similarity(out.float(), tgt.float(), dim=1, eps=1e-6)
+                term = (cosd.unsqueeze(1) * m).sum() / m.sum().clamp_min(1.0)
+                guidance['cache'].setdefault('restore', []).append(term)
+        return out
