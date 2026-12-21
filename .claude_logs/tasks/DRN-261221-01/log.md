@@ -30,3 +30,17 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 자리: 요청 시점(17:48 ~ 17:51 조회)에 빈 GPU 가 없었다. drone-demo 에서 값 교환 판(DRN-261217-01) 강건 평가(user 요청 수치, 끊지 않음)와 analysis 의 출처 무게 통계가 끝난 뒤 팔 A → 팔 B → 여지 확인 순서로 잇는다. amphibious-demo 가 먼저 비고 디스크가 확보되면 여지 확인은 그쪽에서 병렬로 돌린다.
 - drone-demo 디스크 여유는 요청 시점에 660MB 였다. 기동 전에 위 정리가 필요하다.
 - 순서 변경(user 직접 답, 같은 날 저녁 "팔 A 먼저 돌리도록 요청해줘"): drone-demo 에서 값 교환 판 MUSES 화소 무작위 지움 평가가 끝나면(12-22 00시 무렵) 팔 A 를 먼저 돌리고, DELIVER 공개 벤치 키트(약 13시간)는 팔 A 뒤로 미룬다. 순서 = 팔 A → DELIVER 공개 벤치 키트 → 팔 B → 여지 확인. manager 요청 `20261221-180528-request-5cb722ee`. 앞 줄의 "강건 평가와 출처 무게 통계가 끝난 뒤"는 이 줄로 대체한다.
+
+## 2026-12-22 기동 확인 (이 구현의 첫 GPU 실행)
+
+- drone-demo GPU0(RTX 5090), 새 체크아웃 `sgaRel_20261221/repo`(develop 4a50f67 의 git archive, manager 가 md5 대조), 체인 `dd_relArms.sh`. 학습 시작 12-22 00:37:43.
+- 로그 확인(01:41 조회, 원자료는 sonnet 에이전트가 읽어 옴, 판독은 이 세션): `Found 1500 train images`, `[SGA] … params=2,087,100 apply=img,lidar,event,radar offset_head=per_sensor guide_weights=False guide_contrast=True exchange=reliability res_gate=none rel_head=private rel_target=featdist rel_sup_w=0.2 rel_detach=True restore_w=0.0`, `total_trainable=76,049,945`, `backbone=vit_large_patch16_dinov3`, `falling back` 없음. CPU 확인값과 같다.
+- `[SGA-REL]`: first step rel=0.0555, epoch 1 ~ 5 = 0.0432 · 0.0344 · 0.0273 · 0.0268 · 0.0230(가중 0.2 가 곱해진 값). restore 는 0.0000(팔 A 는 복원 감독 없음).
+- 속도 2.05 ~ 2.17 it/s, epoch 하나에 약 11분 22초(40 epoch 약 7시간 35분, 학습 종료 08시 10분 무렵 추정). GPU 메모리 26.0GB · 사용률 82%. NaN · Traceback · Error 0건. 첫 검증(epoch 5) 통과: 학습기 val mIoU 64.31(중간 epoch 값이라 판정에 쓰지 않는다).
+- epoch 5 조기 점검(`sga_rel_stats` 30장)의 산출물은 01:41 에 아직 없었다.
+
+## 2026-12-22 통계 도구 사전 실행과 보강
+
+- `tools/sga_rel_stats.py` 는 실제 데이터로 돌린 적이 없어, 로컬 MUSES(val 2장, 평가 크기 256×448, ViT-L 무작위 가중치, CPU)로 9개 조건을 끝까지 돌려 확인했다(종료 코드 0, `rel_stats.json` · `rel_stats.md` 생성, M1 ~ M4 에 필요한 키 존재).
+- 보강(코딩 워커 작성, 이 세션 검수): 출력에 학습된 스칼라(`rel_sharp`, `rel_self_bias`, `alpha`)와 지점별 로짓 평균 · 포화 비율(ρ ≥ 6, ρ ≤ −6)을 더했다. 기존 키의 값은 변경 전과 같다(같은 입력으로 대조). 까닭: 값 교환 판의 출처 무게가 고정 배선으로 수렴했다는 측정(`tasks/DRN-261217-01/analysis_route.md`)과 analysis 의 상한 · 포화 지적. 새 팔에서 고정 배분으로 되돌아가는 길은 `rel_sharp` 가 0 으로 가거나 `rel_self_bias` 가 커지는 경우다.
+- 보강한 도구의 md5 = d987ef8ee4498c511e0c45b8d2ff9841. 학습은 이 도구를 쓰지 않으므로 평가 묶음 전에 파일만 바꾸면 된다.
