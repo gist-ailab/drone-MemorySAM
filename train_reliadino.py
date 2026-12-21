@@ -974,6 +974,7 @@ def main(cfg, gpu, save_dir, logger):
     _qaf_pareto_warned = False   # [P54-QAF] MMPareto 동시 사용 경고 1회용
     _qaf_st_feat_warned = False  # [QAF-ST] 특징 탭 누락 경고 1회용
     _qaf_first_logged = False    # [QAF-ST/DEG_FULL_LOSS] 첫 스텝 배선 확인 로그 1회용
+    _sga_rel_first_logged = False
 
     # ── train loop ──────────────────────────────────────────────────────────
     for epoch in range(start_epoch, epochs):
@@ -1008,6 +1009,8 @@ def main(cfg, gpu, save_dir, logger):
         qaf_conf_sum = 0.0; qaf_conf_n = 0   # [P56-A] 충돌 표본 비율
         # [P47-2] uni-modal balance: 손실 + 모달별 CE/정확도 + OGM 계수
         uni_accum = 0.0
+        sga_rel_accum = sga_restore_accum = 0.0
+        sga_rel_seen = False
         uni_ce_sum = np.zeros(len(modals)); uni_acc_sum = np.zeros(len(modals))
         uni_n = np.zeros(len(modals))
         ogm_k = None
@@ -1065,11 +1068,17 @@ def main(cfg, gpu, save_dir, logger):
                                       if qaf_st_match_presence else _clean)
                             _st_logits, _st_fused = qaf_self_teacher(_st_in, return_fused=True)
                             del _st_in
-                    del _clean
+                    if not getattr(_core, '_sga_needs_clean', False):
+                        del _clean
                 with autocast(enabled=train_cfg['AMP'], dtype=AMP_DTYPE):
                     if qaf_single_pass:
-                        logits, m_feat, aux = model(sample, True, gt_mask=lbl,
-                                                    qaf_labels=_qlab)
+                        if getattr(_core, '_sga_needs_clean', False):
+                            logits, m_feat, aux = model(sample, True, gt_mask=lbl,
+                                                        qaf_labels=_qlab, sga_clean=_clean)
+                            del _clean
+                        else:
+                            logits, m_feat, aux = model(sample, True, gt_mask=lbl,
+                                                        qaf_labels=_qlab)
                     else:
                         logits, m_feat, aux = model(sample, True, gt_mask=lbl)
                     loss_seg = loss_fn(logits, lbl)
@@ -1095,6 +1104,11 @@ def main(cfg, gpu, save_dir, logger):
                     p47_uni = aux.get('p47_2_uni', _zero)       # [P47-2] pre-scaled (LAMBDA_U in model)
                     qaf_id = aux.get('qaf_identity_loss', _zero)  # [P54-QAF] raw (clean 패스)
                     qaf_q_main = aux.get('qaf_quality_loss', _zero)  # [P54-QAF] raw (단일 패스 열화 시)
+                    sga_rel = aux.get('sga_rel', _zero)
+                    sga_restore = aux.get('sga_restore', _zero)
+                    if is_rank0 and not _sga_rel_first_logged and ('sga_rel' in aux or 'sga_restore' in aux):
+                        logger.info(f'[SGA-REL] first step: rel={float(sga_rel):.4f} restore={float(sga_restore):.4f}')
+                        _sga_rel_first_logged = True
                     total = (loss_seg + lambda_cal * cal_loss
                              + lambda_aux_ce * aux_ce + gate_ent + router_reg
                              + cefr_reg + lambda_ctd * ctd_ce + m2f_loss + router_ce
@@ -1102,6 +1116,8 @@ def main(cfg, gpu, save_dir, logger):
                              + p44_mkl + p44_rc + p44_hard + p45_sty + p46_proto
                              + p46_cm + p47_uni
                              + qaf_id_w * qaf_id + qaf_q_w * qaf_q_main)
+                    if 'sga_rel' in aux or 'sga_restore' in aux:
+                        total = total + sga_rel + sga_restore
                     if qaf_self_teacher is not None:
                         # [QAF-ST] clean 교사 중 정답과 일치한 유효 화소만 증류한다.
                         _st_gate = lbl != trainset.ignore_label
@@ -1459,6 +1475,9 @@ def main(cfg, gpu, save_dir, logger):
             xview_accum += float(p46_xv)    # [P46-C3] pre-scaled (2-view)
             cm_accum += float(p46_cm)       # [E4] pre-scaled (LAMBDA in model)
             uni_accum += float(p47_uni)     # [P47-2] pre-scaled (LAMBDA_U in model)
+            sga_rel_accum += float(sga_rel)
+            sga_restore_accum += float(sga_restore)
+            sga_rel_seen |= ('sga_rel' in aux or 'sga_restore' in aux) if aux is not None else False
             if p47_2_on:
                 for _mi, (_c, _a) in enumerate(zip(_core.p47_2.last_ce,
                                                    _core.p47_2.last_acc)):
@@ -1515,6 +1534,10 @@ def main(cfg, gpu, save_dir, logger):
         avg_lr = float(sum(avg_lr) / len(avg_lr))
 
         if is_rank0:
+            if sga_rel_seen:
+                logger.info(f'[SGA-REL] epoch {epoch+1}: rel={sga_rel_accum/(it+1):.4f} restore={sga_restore_accum/(it+1):.4f}')
+                writer.add_scalar('train/sga_rel', sga_rel_accum/(it+1), epoch)
+                writer.add_scalar('train/sga_restore', sga_restore_accum/(it+1), epoch)
             writer.add_scalar('train/loss', train_loss, epoch)
             writer.add_scalar('train/cal_loss', cal_accum / (it + 1), epoch)
             writer.add_scalar('train/aux_ce', aux_accum / (it + 1), epoch)

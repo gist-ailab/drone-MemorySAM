@@ -1,6 +1,6 @@
 ---
 created: 2026-12-21
-status: 제안 (구현 진행 중, 기동은 user 확인 뒤)
+status: 제안 (구현 · CPU 검수 완료, 기동은 user 확인 뒤)
 owner: mmsam | manuscript discussion (method)
 ---
 
@@ -11,6 +11,8 @@ owner: mmsam | manuscript discussion (method)
 - user 지시
   - 이 세션에 직접(2026-12-21): "해야할게 생겼어 sga 관련 모델 분석결과를 통한 추가구조안이야".
   - analysis 세션에 직접(그 세션이 inbox method `20261221-133126-request-91f04bd7` 로 전한 원문): "를 하게 해야하잖아 분석결과를 method 세션에게 보내볼래?". 여기서 "를"은 "한 센서가 망가지면 그 센서의 보정 세기를 내리고 다른 센서를 올린다"를 가리킨다.
+- 등록: 팔 A = DRN-261221-01, 팔 B = DRN-261221-02, 여지 확인 런 = DRN-261221-03(모두 상태 idea, 기동은 user 확인 뒤). 구현 = develop 의 `MODEL.SGA.REL_*` · `EXCHANGE: reliability` · `RESTORE_W`.
+- 설명용 아티팩트(기존 시도의 분석 포함, user 요청 2026-12-21): https://claude.ai/artifact/NYnpukj78dma7Fk1ntC2x3
 - 이 문서가 하는 일: 구조 안내 어댑터(SGA) 계열 모델 일곱 판의 분석 결과를 설계 규칙으로 바꾸고, 그 규칙을 지키는 추가 구조를 정의하고, 기제와 점수의 판정 기준을 결과 전에 적는다.
 
 결론
@@ -127,7 +129,7 @@ L_rest = 평균_{k, p : t_{s,k}(p) < 0.5} [ 1 − cos( X_s^{어댑터 뒤}(p), s
 
 점수가 오를 여지를 먼저 적는다. 아래는 이 구조의 반대 근거이고, 숨기지 않는다.
 
-- 통째 결측에서 한 모델은 이미 전용 모델 이상이다. DELIVER 에서 depth 없이 RGB · event · LiDAR 로만 학습한 전용 모델은 test 54.51 / 53.35(2시드 평균 53.93, DRN-261117-01)이고, 4센서 단일 패스 모델에서 depth 만 뺀 평가는 56.10 이다(시드 903, 정상 58.17). 레시피와 시드가 달라 직접 대조는 아니다. 문헌도 같은 방향이다: 강건화한 한 모델은 전용 값과 같거나 높다(RMMSS, FuseAdapt 대 MLE-SAM 2412.04220 전용 값, 논문 간 간접 비교).
+- 통째 결측에서 한 모델은 이미 전용 모델 수준이다. 같은 시드(821 · 902) · 같은 채점(legal v2, 1024)의 직접 대조가 있다(DRN-261208-01, DELIVER): RGB 만으로 학습한 전용 모델은 test 평균 56.25 · val 62.50 이고 4센서 단일 패스 모델에 RGB 만 남긴 평가는 56.21 · 62.70 이다(차 −0.04 · +0.20). RGB + depth 전용 모델은 57.65 · 70.20, 한 모델은 59.13 · 70.11 이다(차 +1.48 · −0.09). depth 없이 RGB · event · LiDAR 로만 학습한 전용 모델은 test 54.51 / 53.35(평균 53.93, DRN-261117-01)이고, 4센서 단일 패스 모델에서 depth 만 뺀 평가는 56.10 이다(시드 903, 레시피와 시드가 달라 간접 대조). 문헌도 같은 방향이다: 강건화한 한 모델은 전용 값과 같거나 높다(RMMSS, FuseAdapt 대 MLE-SAM 2412.04220 전용 값, 논문 간 간접 비교). 남은 센서만으로 낼 수 있는 값을 이미 내고 있다면, 추론 때의 게이트나 교환이 더할 정보가 없다. 아직 재지 않은 것은 주 센서가 빠진 조합의 전용 모델이다(MUSES 의 RGB 없는 조합, 6절 0-b).
 - 공개 벤치의 부분 손상은 센서 선택으로 풀리지 않는 종류다. 부분 결측(RMM)은 화소 단위 무작위 0 채움이고(`third_party/mmss_robust_bench/ours/ours_val_mm_RMM.py:124`), 노이즈(NM)는 네 센서 모두에 건다(`ours_val_mm_NM.py:107-115`). DELIVER 단일 패스 ViT-L 시드 821 의 공개 벤치 값: depth 를 통째로 뺀 64.03 과 depth 화소의 절반을 지운 63.86 이 같다(정상 70.93). 손상된 depth 를 "덜 믿는" 것으로 얻을 수 있는 것은 0.2 다.
 - 과거 세 번의 시험(R5 · R6)에서 게이트는 반응했거나 손상을 잡았지만 점수는 오르지 않았다.
 - 문헌에서 결측 조합이 크게 오른 경우(+15 ~ +25)는 약한 센서 경로가 0 ~ 13 으로 무너져 있던 기준선에서만 나왔다. dropout 으로 이미 학습된 모델에서는 조합당 0 ~ +6 이다(RMMSS 대 AnySeg, FuseAdapt 의 보조 목표 대 출력 증류 +3.05).
@@ -205,7 +207,7 @@ M1 ~ M4 는 "게이트가 손상에 반응한다", M5 는 "그 반응이 예측�
 - 게이트 통계: `.claude_logs/tasks/DRN-261217-02/analysis_gate.md`, NAS `analysis_logs/muses_sgaPerCGL_s2_20261220/`.
 - 값 교환 판: inbox method `20261218-152523-analysis_report-658e68e2`, `20261220-161823-analysis_report-14dec2ba`, `20261221-132651-analysis_report-22ea1590`, NAS `analysis_logs/muses_sgaPerCXL_s2_20261217/`.
 - 과거 판정: `experiments/judgment-ledger.md` 의 2026-09-21 ~ 09-29 행(품질 머리 프로브, 품질 인식 융합, 오라클 여유, 무감독 게이트 대조군), `research/hypothesis-ledger.md` H16 · H19 · H32, `decisions/2026-09-26-p55-self-supervised-reliability-gate-proposal.md`.
-- 전용 모델 대조: inbox method `20261122-011228-analysis_report-8db4a87d`(depth 없는 전용 모델), NAS `analysis_logs/sp_deliver_s903_eval1024_20261130/emm_test/test/missing_modality/emm.csv`(`img+event+lidar` 56.0984).
+- 전용 모델 대조: inbox method `20261210-122840-analysis_report-20e8ed51` · `20261210-134802-analysis_report-72e353d7`(DRN-261208-01 의 RGB 단독 · RGB + depth 전용 모델, 한 모델 쪽 값은 그 항목의 등록 기준선), inbox method `20261122-011228-analysis_report-8db4a87d`(depth 없는 전용 모델), NAS `analysis_logs/sp_deliver_s903_eval1024_20261130/emm_test/test/missing_modality/emm.csv`(`img+event+lidar` 56.0984).
 - 공개 벤치 값: NAS `analysis_logs/l9_eval_txt/`(eval_20261130_063943 = 통째 결측, eval_20261201_180823 = 부분 결측 평균 64.54, 노이즈 세 단계 59.00 / 53.32 / 42.26).
 - MUSES 논문 레시피의 결측: `tasks/DRN-261111-01/log.md`(결측 15조합 63.35, 평가 1536).
 - 문헌: 2026-12-21 조사 에이전트 세 축(기제 · 선행 · 벤치 수치)이 원문에서 읽어 보고한 값이다. 이 세션이 원문과 다시 대조한 것은 FuseAdapt(표 7 · 8), CrossWeaver(표 3), ReSUL(초록)뿐이다. 2026년 하반기 프리프린트(VG-SAF, PG-FM, UP-Fuse, RAF, DRUM, ReSUL)는 학회 채택 여부를 확인하지 못했다.
