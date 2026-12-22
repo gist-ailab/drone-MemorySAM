@@ -12,6 +12,7 @@ period: 2026-07-01 ~ 2026-12-31
 - GPU 전 측정(모델 없음, MUSES val 24장): 학습 · 평가의 bilinear(antialias) 축소가 LiDAR 거리 값을 같은 자리 유효 점 평균의 중앙값 0.26배(768) · 0.42배(1536)로 희석한다(±10% 안 0% · 12%). 유효 화소 정규화 축소는 1.000배 · 99.5% 이상을 지킨다. 동결 patch embedding 입력의 평균 절댓값은 LiDAR 0.012 · event 0.007 · radar 0.09 대 RGB 1.18. 원자료 NAS `analysis_logs/muses_sparse_input_resample_20261222/`.
 - 등록: 문제 PRB-DRN-261222-01, 항목 DRN-261222-02(LiDAR 단독 세 팔: 지금 입력 · 유효 화소 정규화 축소 · 전용 희소 인코더를 동결 DINOv3 블록 6 · 12 · 18 에 주입, idea). 설계 `tasks/DRN-261222-02/plan.md`. 구현 · 기동은 user 확인 뒤.
 - 신뢰도 감독 교환 팔 A(DRN-261221-01) 최종 평가 수신: 공식 val 81.55, 결측 15조합 64.42, RGB 없는 7조합 45.21 → 판정 제안 기각(`tasks/DRN-261221-01/analysis.md`, user 확인 대기).
+- 센서별 안내 판(DRN-261216-02) 공식 test(user 제출, 붙여 넣은 결과, zip 은 추정): 79.932 = 단일 패스 80.201 대비 −0.27, 값 교환 80.216 대비 −0.28, DGFusion 79.5 대비 +0.43. pole 이 test −2.79 · val −3.46 로 두 분할에서 같이 빠진다(값 교환 판은 −0.16). 원본 NAS `submission_muses/muses_sgaPerCL_s2_1536_20261216/`, 표 `tasks/DRN-261216-02/analysis.md`.
 
 ## 2026-12-22 — 구조 안내 어댑터(SGA): 팔 A 기동 확인, 값 교환 판의 출처 무게 통계 (세션 "mmsam | manuscript discussion", method)
 - 팔 A(DRN-261221-01, 신뢰도 감독 교환)가 12-22 00:37 에 drone-demo 에서 기동됐다(manager 체인). 이 구현의 첫 GPU 실행이다. 기동 확인값이 CPU 확인값과 같고(`params=2,087,100`, `total_trainable=76,049,945`), epoch 5 까지 오류 없이 돌았다: 신뢰도 손실 0.0555 → 0.0230, 2.1 it/s, epoch 당 약 11분 22초, GPU 26.0GB. 학습 종료는 08시 무렵으로 추정한다.
