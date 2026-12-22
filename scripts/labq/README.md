@@ -15,7 +15,7 @@ python3 scripts/labq/labq.py status-json
 
 상태는 `$LABQ_STATE`(기본 `~/.local/state/labq`)의 `queue/`, `running/`, `done/`, `failed/`, `slots.yaml`, `labq.log`에 남습니다. `LABQ_SERVERS`로 레지스트리를 바꿀 수 있습니다. `tick`은 중복 실행을 잠금으로 막습니다. 데몬은 `daemon.pid`를 쓰고 두 번째 인스턴스를 거부합니다.
 
-GPU는 허용 목록 안에서 메모리 사용량 4096 MiB 이하와 사용률 10% 이하(남의 프로세스는 GPU 당 합 4 GiB 이하면 무시, user 2026-12-23)를 180초 간격으로 두 번 확인한 뒤 선택합니다. 우리 홀더는 작업에 우선 양보합니다. 빈 GPU는 기본적으로 최대 2개(서버당 1개)를 홀더로 확보합니다. `LABQ_KEEP_IDLE=0`으로 유휴 확보를 끄거나 `LABQ_MAX_IDLE_HOLD`로 총 상한을 조정할 수 있습니다. `hold SERVER GPU [--gb N]`와 `release SERVER GPU`는 수동 홀더 관리입니다.
+GPU는 허용 목록 안에서 메모리 사용량 4096 MiB 이하와 사용률 10% 이하(남의 프로세스는 GPU 당 합 4 GiB 이하면 무시, user 2026-12-23)를 180초 간격으로 두 번 확인한 뒤 선택합니다. 우리 홀더는 작업에 우선 양보합니다. 더미 점유(gpu_hold)는 lab-queue 가 계산한 목록(`lab-queue secure status` 의 slots·keep, SPEC-queue §20)으로만 잡고 놓습니다. GPU 확보 버튼이 꺼지면 모두 놓고, 조회가 실패하면 새로 잡지 않습니다. labq 자기 대기열 때문에 잡거나 작업 종료 직후 다시 잡는 동작은 없습니다. `hold SERVER GPU [--gb N]`와 `release SERVER GPU`는 수동 홀더 관리입니다.
 
 작업 config는 서버 경로에 맞게 `SAVE_DIR`, `DATASET.ROOT`, `TEST.FILE`만 파생합니다. 새 파생 config는 허브의 `develop` 체크아웃에서 커밋하고 `origin`과 `gist`의 `develop`에 푸시한 뒤 코드 스냅샷을 전송합니다. 서버의 `code/<sha12>`는 실행 중 바꾸지 않고 작업별 `jobs/<ID>/repo` 복사본에서 학습합니다. 실행 로그와 상태는 서버의 `jobs/<ID>/`에 남습니다.
 

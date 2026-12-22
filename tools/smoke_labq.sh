@@ -121,23 +121,20 @@ printf '0, GPU-fake-0, 5001, 0\n1, GPU-outside-list, 0, 0\n' > "$tmp/smi"
 if labq hold localhost-fake 0 >/dev/null 2>&1; then fail 'busy GPU accepted'; fi
 if labq hold localhost-fake 1 >/dev/null 2>&1; then fail 'unlisted GPU accepted'; fi
 printf '0, GPU-fake-0, 0, 0\n1, GPU-outside-list, 0, 0\n' > "$tmp/smi"
-# Finish the fake job, then idle holding should notify once per window.
+# Finish the fake job; labq must not hold by itself, only the GPUs lab-queue lists (SPEC-queue §20).
 printf 'DONE 0\n' > "$tmp/ws/jobs/job-one/state"
-export LABQ_KEEP_IDLE=1
 labq tick
+[[ ! -f "$lease" ]] || fail 'post-job hold created without lab-queue slot'
+printf '#!/bin/sh\necho '"'"'{"enabled": true, "fresh": true, "slots": [{"host": "localhost-fake", "gpu": 0, "uuid": "GPU-fake-0"}], "keep": []}'"'"'\n' > "$tmp/secure"
 labq tick
-count=$(grep -c 'GPU 확보 — 배치할 실험 필요' "$tmp/notifications" || true)
-[[ "$count" == 1 ]] || fail "idle notification count $count (expected 1)"
-export LABQ_IDLE_RENOTIFY_MIN=0
-labq tick
-count=$(grep -c 'GPU 확보 — 배치할 실험 필요' "$tmp/notifications" || true)
-[[ "$count" == 2 ]] || fail "idle renotify count $count (expected 2)"
+[[ -f "$lease" ]] || fail 'lab-queue slot not held'
 labq release localhost-fake 0
 [[ ! -f "$lease" ]] || fail 'holder lease not deleted'
 # A completed job without a replacement holder must release its lease.
 export LABQ_KEEP_IDLE=0
 labq add --cfg configs/levine-demo.yaml --id job-three >/dev/null
 export LABQ_DISPATCH=0
+printf '#!/bin/sh\necho '"'"'{"enabled": true, "fresh": true, "slots": [], "keep": []}'"'"'\n' > "$tmp/secure"   # lab-queue 가 점유 목록을 비움
 labq tick
 compgen -G "$tmp/state/queue/*job-three.yaml" >/dev/null || fail 'LABQ_DISPATCH=0 placed a job'
 [[ ! -f "$lease" ]] || fail 'LABQ_DISPATCH=0 started a holder'
