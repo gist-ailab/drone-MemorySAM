@@ -116,7 +116,7 @@ OTHER: unchanged # untouched
 CFG
 diff -u "$tmp/expected" "$actual" || fail 'derived config changed unrelated text'
 # A busy allowlisted GPU and an otherwise free unlisted GPU must both be rejected.
-printf '0, GPU-fake-0, 3001, 0\n1, GPU-outside-list, 0, 0\n' > "$tmp/smi"
+printf '0, GPU-fake-0, 5001, 0\n1, GPU-outside-list, 0, 0\n' > "$tmp/smi"
 if labq hold localhost-fake 0 >/dev/null 2>&1; then fail 'busy GPU accepted'; fi
 if labq hold localhost-fake 1 >/dev/null 2>&1; then fail 'unlisted GPU accepted'; fi
 printf '0, GPU-fake-0, 0, 0\n1, GPU-outside-list, 0, 0\n' > "$tmp/smi"

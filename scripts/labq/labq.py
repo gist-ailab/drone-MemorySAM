@@ -23,6 +23,9 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 NO_GIT = os.getenv("LABQ_NO_GIT") == "1"
+# 빈 GPU 기준(user 2026-12-23): 남의 소형 프로세스 합 4GiB 이하는 무시 → 사용 메모리 4096MiB 이하 · 사용률 10% 이하.
+FOREIGN_IGNORE_MB = int(os.getenv("LABQ_FOREIGN_IGNORE_MB", "4096"))
+FREE_MEM_MB = int(os.getenv("LABQ_FREE_MEM_MB", "4096"))
 REPO = Path(os.getenv("LABQ_REPO", str(HERE.parents[1]))) if NO_GIT else HERE.parents[1]
 STATE = Path(os.getenv("LABQ_STATE", "~/.local/state/labq")).expanduser()
 SERVERS = Path(os.getenv("LABQ_SERVERS", str(HERE / "servers.yaml")))
@@ -313,13 +316,19 @@ def gpu_rows(alias):
     if fake:
         apps = Path(fake_apps).read_text() if fake_apps else ""
     else:
-        apps = ssh(alias, "nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader", timeout=30, check=False).stdout
+        apps = ssh(alias, "nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits", timeout=30, check=False).stdout
     ours = {str(s["pid"]) for s in slots() if s["server"] == alias}
-    busy = set()
+    # [user 2026-12-23 "작은건 그냥 두자 규정은 4기가 이내는 무시"] 남의 프로세스 메모리 합이 GPU 당 4GiB 이하면 무시한다.
+    foreign_mb = {}
     for line in apps.splitlines():
         parts = [x.strip() for x in line.split(",")]
         if len(parts) >= 2 and parts[1] not in ours:
-            busy.add(parts[0])
+            try:
+                mb = int(parts[2]) if len(parts) >= 3 else FOREIGN_IGNORE_MB + 1
+            except ValueError:
+                mb = FOREIGN_IGNORE_MB + 1   # 크기를 모르면 점유로 본다
+            foreign_mb[parts[0]] = foreign_mb.get(parts[0], 0) + mb
+    busy = {u for u, mb in foreign_mb.items() if mb > FOREIGN_IGNORE_MB}
     rows = []
     for line in output.splitlines():
         parts = [x.strip() for x in line.split(",")]
@@ -350,7 +359,7 @@ def scan_free_gpus(candidates):
             result = {}
             for alias, future in futures.items():
                 try:
-                    result[alias] = {str(g) for g, row in future.result() if row["used"] <= 2000 and row["util"] <= 10 and not row.get("foreign")}
+                    result[alias] = {str(g) for g, row in future.result() if row["used"] <= FREE_MEM_MB and row["util"] <= 10 and not row.get("foreign")}
                 except Exception as e:
                     log(f"GPU scan failed {alias}: {e}")
                     result[alias] = set()
