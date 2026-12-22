@@ -1,0 +1,81 @@
+# Verify every path, GPU identifier, and runtime with `labq doctor` before use.
+levine:
+  ws: /SSDd/jemo_maeng/labq
+  python: /home/jemo_maeng/miniconda3/envs/MMSS_SAM/bin/python
+  pylibs: /SSDb/jemo_maeng/pylibs_p34
+  gpu_mem_gb: 24
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]
+  shared: true
+  launcher: tmux
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES}
+  env: {}
+bengio:
+  ws: /SSDe/jemo_maeng/labq
+  python: /home/jemo_maeng/anaconda3/envs/MMSS_SAM/bin/python
+  pylibs: /SSDb/jemo_maeng/pylibs_p34
+  gpu_mem_gb: 24
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]
+  shared: true
+  launcher: tmux
+  dset: {MUSES: /SSDe/jemo_maeng/dset/MUSES, DELIVER: /SSDe/jemo_maeng/dset/DELIVER, MCubeS: /SSDf/jemo_maeng/dset/MCubeS}
+  env: {}
+hinton:
+  ws: /SSDc/jemo_maeng/labq
+  python: /home/jemo_maeng/miniconda3/envs/MMSS_SAM/bin/python
+  pylibs: /SSDb/jemo_maeng/pylibs_p34
+  gpu_mem_gb: 24
+  gpus: [GPU-bcc01d3f-5f5d-6974-1813-fe18818d2167, GPU-3a31d1e4-b512-70fa-d1de-135a9e425e4e]
+  shared: true
+  launcher: tmux
+  dset: {MUSES: /SSDc/jemo_maeng/dset/MUSES}
+  env: {}
+yeon:
+  ws: /SSDb/jemo_maeng/labq
+  python: /home/jemo_maeng/anaconda3/envs/MMSS_SAM/bin/python
+  pylibs: /SSDb/jemo_maeng/pylibs_p34
+  gpu_mem_gb: 24
+  gpus: [0, 1, 2, 3, 4, 5, 7]
+  shared: true
+  launcher: tmux
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES}
+  env: {}
+jarvis:
+  ws: /SSDb/jemo_maeng/labq
+  python: /home/jemo_maeng/miniconda3/envs/MMSS_SAM/bin/python
+  pylibs: /SSDb/jemo_maeng/pylibs_p34
+  gpu_mem_gb: 24
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]
+  shared: true
+  launcher: tmux
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES}
+  env: {}
+lecun:
+  ws: /SSDb/jemo_maeng/labq
+  python: /home/jemo_maeng/miniconda3/envs/MMSS_SAM/bin/python
+  pylibs: /SSDb/jemo_maeng/pylibs_p34
+  gpu_mem_gb: 24
+  gpus: [0, 1, 2, 3, 4, 5, 6]
+  shared: true
+  launcher: tmux
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES, DELIVER: /SSDb/jemo_maeng/dset/DELIVER}
+  env: {}
+drone-demo:
+  ws: /home/ailab-drone-demo/workspace/jemo_maeng/labq
+  python: /home/ailab-drone-demo/workspace/jemo_maeng/venvs/dms/bin/python
+  pylibs: ''
+  gpu_mem_gb: 32
+  gpus: [0]
+  shared: false
+  launcher: tmux
+  dset: {MUSES: /home/ailab-drone-demo/workspace/jemo_maeng/dset/MUSES}
+  env: {}
+amphibious-demo:
+  ws: /home/ailab/workspace/jemo_maeng/labq
+  python: /home/ailab/workspace/jemo_maeng/venvs/dms/bin/python
+  pylibs: ''
+  gpu_mem_gb: 32
+  gpus: [0]
+  shared: true
+  launcher: setsid
+  dset: {MUSES: /home/ailab/workspace/jemo_maeng/dset/MUSES}
+  env: {}
