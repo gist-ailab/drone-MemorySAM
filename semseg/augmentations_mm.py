@@ -853,6 +853,68 @@ class ResizeWidthPadToSquare:
         return sample
 
 
+class UnpadToNative:
+    """Undo the dataset's symmetric square padding, after verifying its fill."""
+
+    def __init__(self, native_hw, seg_fill=255):
+        self.native_hw = tuple(native_hw)
+        self.seg_fill = seg_fill
+
+    def __call__(self, sample: dict) -> dict:
+        h0, w0 = self.native_hw
+        side = max(h0, w0)
+        top = (side - h0) // 2
+        left = (side - w0) // 2
+        for k, v in sample.items():
+            h, w = v.shape[-2:]
+            if (h, w) == (h0, w0):
+                continue
+            if (h, w) != (side, side):
+                raise ValueError(f"{k}: expected {(h0, w0)} or {(side, side)}, got {(h, w)}")
+            fill = self.seg_fill if k == 'mask' else 0
+            if (top and not torch.all(v[:, :top, :] == fill)) or \
+               (top + h0 < side and not torch.all(v[:, top + h0:, :] == fill)) or \
+               (left and not torch.all(v[:, :, :left] == fill)) or \
+               (left + w0 < side and not torch.all(v[:, :, left + w0:] == fill)):
+                raise ValueError(f"{k}: square border is not loader padding")
+            sample[k] = v[:, top:top + h0, left:left + w0]
+        return sample
+
+
+class RandomShortSideResizeCrop:
+    """Resize the native short side to a sampled size, then pad and crop."""
+
+    def __init__(self, short_sides, crop_hw, seg_fill=255, sparse_keys=None,
+                 sparse_mode='none'):
+        self.short_sides = tuple(short_sides)
+        self.crop_hw = tuple(crop_hw)
+        self.seg_fill = seg_fill
+        self.sparse_keys = frozenset(sparse_keys or ())
+        self.sparse_mode = sparse_mode
+
+    def __call__(self, sample: dict) -> dict:
+        h, w = sample['img'].shape[-2:]
+        s = random.choice(self.short_sides)
+        f = s / min(h, w)
+        nh, nw = int(h * f + 0.5), int(w * f + 0.5)
+        ch, cw = self.crop_hw
+        padding = [0, 0, max(cw - nw, 0), max(ch - nh, 0)]
+        h2, w2 = max(nh, ch), max(nw, cw)
+        for k, v in sample.items():
+            if k == 'mask':
+                resized = TF.resize(v, (nh, nw), TF.InterpolationMode.NEAREST)
+            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
+                resized = _resize_sparse_normalized(v, (nh, nw))
+            else:
+                resized = TF.resize(v, (nh, nw), TF.InterpolationMode.BILINEAR)
+            sample[k] = TF.pad(resized, padding, fill=self.seg_fill if k == 'mask' else 0)
+        y1 = random.randint(0, h2 - ch)
+        x1 = random.randint(0, w2 - cw)
+        for k, v in sample.items():
+            sample[k] = v[:, y1:y1 + ch, x1:x1 + cw]
+        return sample
+
+
 class ResizePad:
     def __init__(self, size: Union[int, Tuple[int], List[int]], seg_fill: int = 0) -> None:
         """Resize the input image to the given size.
@@ -1069,9 +1131,36 @@ def get_train_augmentation(
     seg_fill: int = 0,
     dataset_cfg: Optional[dict] = None,
 ):
+    geometry = str((dataset_cfg or {}).get('TRAIN_GEOMETRY', 'square')).lower()
+    if geometry not in ('square', 'native_crop'):
+        raise ValueError(f"DATASET.TRAIN_GEOMETRY must be 'square' or 'native_crop' (got {geometry!r})")
+    if geometry == 'native_crop':
+        cfg = dataset_cfg
+        def _hw(key, multiple=1):
+            value = cfg.get(key)
+            if not isinstance(value, (list, tuple)) or len(value) != 2 or any(
+                not isinstance(x, int) or isinstance(x, bool) or x <= 0 or x % multiple
+                for x in value
+            ):
+                raise ValueError(f"DATASET.{key} must contain two positive integers divisible by {multiple}")
+            return tuple(value)
+
+        native_hw = _hw('NATIVE_HW')
+        crop_hw = _hw('NATIVE_CROP', 16)
+        short_sides = cfg.get('NATIVE_SHORT_SIDES')
+        if not isinstance(short_sides, (list, tuple)) or not short_sides or any(
+            not isinstance(x, int) or isinstance(x, bool) or x <= 0 for x in short_sides
+        ):
+            raise ValueError('DATASET.NATIVE_SHORT_SIDES must be a nonempty list of positive integers')
+        if 'TRAIN_SCALE_RANGE' in cfg:
+            raise ValueError('DATASET.TRAIN_SCALE_RANGE conflicts with native_crop')
+        if _use_multiaqua_resize_pad(dataset_cfg):
+            raise ValueError('MULTIAQUA ResizeWidthPadToSquare conflicts with native_crop')
     tm, ts = _get_thermal_stats(dataset_cfg)
     t_size = size if isinstance(size, int) else (size[0] if isinstance(size, (list, tuple)) else size)
     transforms = []
+    if geometry == 'native_crop':
+        transforms.append(UnpadToNative(native_hw, seg_fill))
     if _use_multiaqua_resize_pad(dataset_cfg):
         transforms.append(ResizeWidthPadToSquare(t_size, seg_fill=seg_fill))
     _dgf_aug = bool((dataset_cfg or {}).get('DGFUSION_AUG', False))
@@ -1155,14 +1244,22 @@ def get_train_augmentation(
         transforms.append(RandomGaussianBlur((3, 3), p=0.2))
     # [A1 2026-10-12] 학습 스케일 범위 config 화. 기본 (0.5, 2.0) = 기존 동작 byte-동일.
     #   DATASET.TRAIN_SCALE_RANGE: [lo, hi] — 짧은 변을 crop 변 × U(lo, hi) 로 리사이즈한 뒤 crop.
-    _sr = (dataset_cfg or {}).get('TRAIN_SCALE_RANGE', None)
-    _scale = (0.5, 2.0) if _sr is None else (float(_sr[0]), float(_sr[1]))
-    if not (0.0 < _scale[0] <= _scale[1]):
-        raise ValueError(f"DATASET.TRAIN_SCALE_RANGE 는 0 < lo <= hi 여야 한다 (got {_sr!r})")
+    if geometry == 'square':
+        _sr = (dataset_cfg or {}).get('TRAIN_SCALE_RANGE', None)
+        _scale = (0.5, 2.0) if _sr is None else (float(_sr[0]), float(_sr[1]))
+        if not (0.0 < _scale[0] <= _scale[1]):
+            raise ValueError(f"DATASET.TRAIN_SCALE_RANGE 는 0 < lo <= hi 여야 한다 (got {_sr!r})")
     _sp_mode, _sp_keys = _sparse_resample_cfg(dataset_cfg)   # [DRN-261222-02]
+    if geometry == 'native_crop':
+        crop = RandomShortSideResizeCrop(short_sides, crop_hw, seg_fill=seg_fill,
+                                         sparse_keys=_sp_keys, sparse_mode=_sp_mode)
+        print(f"[NATIVE-GEOMETRY] native_hw={list(native_hw)} crop={list(crop_hw)} "
+              f"short_sides={min(short_sides)}..{max(short_sides)} ({len(short_sides)})")
+    else:
+        crop = RandomResizedCrop(size, scale=_scale, seg_fill=seg_fill,
+                                 sparse_keys=_sp_keys, sparse_mode=_sp_mode)
     transforms.extend([
-        RandomResizedCrop(size, scale=_scale, seg_fill=seg_fill,
-                          sparse_keys=_sp_keys, sparse_mode=_sp_mode),   # 기본 = DGFusion multi-scale 0.5-2.0 + crop
+        crop,   # square 기본 = DGFusion multi-scale 0.5-2.0 + crop
         Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225), thermal_mean=tm, thermal_std=ts,
                   norm_all_modals=_norm_all_modals(dataset_cfg))
     ])
