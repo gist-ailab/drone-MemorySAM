@@ -7,6 +7,12 @@ period: 2026-07-01 ~ 2026-12-31
 > **역할**: 2026 하반기(2026-07-01~) 역시간순 진행 로그. **새 진행 엔트리는 이 파일 최상단(이 안내 블록 바로 아래)에 추가**한다.
 > 현재 상태는 [current.md](current.md), 2026-06-30 이전 이력은 [history-2026H1.md](history-2026H1.md) 참조.
 
+## 2026-12-22 오후 — 목표 1순위 재정의와 희소 센서 입력 진단 설계 (세션 "mmsam | manuscript discussion", method)
+- 세미나 질의응답 세션이 user 의 직접 발언 두 가지를 전했다: 목표 1순위는 센서가 모두 있을 때의 SOTA(EMM · RMM 2순위, RGB 없는 조합은 주 목표 아님), 그리고 "single pass 보다 성능이 높게하려면, 멀티모달을 잘 활용하려면 어떤 구조를 만들어야될지"에 대한 조사 · 설계 동의. 여지 확인 DRN-261221-03 은 user 가 그 세션에 직접 승인해 DELIVER 공개 벤치 키트 앞으로 옮겨졌다(이 세션은 drone-demo 판 config 024dc39 를 파생).
+- GPU 전 측정(모델 없음, MUSES val 24장): 학습 · 평가의 bilinear(antialias) 축소가 LiDAR 거리 값을 같은 자리 유효 점 평균의 중앙값 0.26배(768) · 0.42배(1536)로 희석한다(±10% 안 0% · 12%). 유효 화소 정규화 축소는 1.000배 · 99.5% 이상을 지킨다. 동결 patch embedding 입력의 평균 절댓값은 LiDAR 0.012 · event 0.007 · radar 0.09 대 RGB 1.18. 원자료 NAS `analysis_logs/muses_sparse_input_resample_20261222/`.
+- 등록: 문제 PRB-DRN-261222-01, 항목 DRN-261222-02(LiDAR 단독 세 팔: 지금 입력 · 유효 화소 정규화 축소 · 전용 희소 인코더를 동결 DINOv3 블록 6 · 12 · 18 에 주입, idea). 설계 `tasks/DRN-261222-02/plan.md`. 구현 · 기동은 user 확인 뒤.
+- 신뢰도 감독 교환 팔 A(DRN-261221-01) 최종 평가 수신: 공식 val 81.55, 결측 15조합 64.42, RGB 없는 7조합 45.21 → 판정 제안 기각(`tasks/DRN-261221-01/analysis.md`, user 확인 대기).
+
 ## 2026-12-22 — 구조 안내 어댑터(SGA): 팔 A 기동 확인, 값 교환 판의 출처 무게 통계 (세션 "mmsam | manuscript discussion", method)
 - 팔 A(DRN-261221-01, 신뢰도 감독 교환)가 12-22 00:37 에 drone-demo 에서 기동됐다(manager 체인). 이 구현의 첫 GPU 실행이다. 기동 확인값이 CPU 확인값과 같고(`params=2,087,100`, `total_trainable=76,049,945`), epoch 5 까지 오류 없이 돌았다: 신뢰도 손실 0.0555 → 0.0230, 2.1 it/s, epoch 당 약 11분 22초, GPU 26.0GB. 학습 종료는 08시 무렵으로 추정한다.
 - drone-demo 디스크는 user 가 monitoring 세션에서 직접 확인한 뒤 정리돼 여유가 71G 가 됐다(manager 보고).
