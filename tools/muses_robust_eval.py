@@ -30,7 +30,10 @@ from tools.eval_muses_official import (MUSES, build_reliadino, get_val_augmentat
 from tools.missing_modality_eval import (bench_sp_noise, enumerate_present_subsets,
                                          missing_of, rmm_degrade, zero_fill)
 
-MODALS = ('img', 'lidar', 'event', 'radar')
+CANON_MODALS = ('img', 'lidar', 'event', 'radar')
+# [DRN-261221-03] 센서 수는 config 의 DATASET.MODALS 가 정한다(main 이 덮어쓴다). 기본값 = 4센서,
+# 이 경우 동작 · 출력 이름(emm_mean15 등)은 바꾸기 전과 같다.
+MODALS = CANON_MODALS
 LEVELS = {'low': (0.05, 0.1), 'mid': (0.1, 0.2), 'high': (0.2, 0.5)}
 
 
@@ -80,13 +83,14 @@ def nm_config(level, scope, seed):
 
 def cases(args):
     if args.protocol == 'emm':
-        subsets = enumerate_present_subsets(4)
+        n = len(MODALS)
+        subsets = enumerate_present_subsets(n)
         if args.subset:
             requested = tuple(i for i, name in enumerate(MODALS) if name in args.subset.split(','))
             if requested not in subsets or len(requested) != len(args.subset.split(',')):
-                raise ValueError('Invalid --subset; use a nonempty comma-separated subset of img,lidar,event,radar')
+                raise ValueError('Invalid --subset; use a nonempty comma-separated subset of ' + ','.join(MODALS))
             subsets = [requested]
-        return [('+'.join(MODALS[i] for i in s), lambda base, miss=missing_of(s, 4): zero_fill(base, miss))
+        return [('+'.join(MODALS[i] for i in s), lambda base, miss=missing_of(s, n): zero_fill(base, miss))
                 for s in subsets]
     if args.protocol == 'rmm':
         ratios = [args.ratio] if args.ratio is not None else [0.25, 0.5, 0.75]
@@ -94,8 +98,8 @@ def cases(args):
             raise ValueError('--ratio must be 0.25, 0.5 or 0.75')
         result = []
         for r in ratios:
-            for s in enumerate_present_subsets(4):
-                miss = missing_of(s, 4)
+            for s in enumerate_present_subsets(len(MODALS)):
+                miss = missing_of(s, len(MODALS))
                 gen = torch.Generator().manual_seed(args.seed)
                 result.append((f'r{r}_' + '+'.join(MODALS[i] for i in s),
                                lambda base, m=miss, ratio=r, g=gen: rmm_degrade(base, m, ratio, g)))
@@ -208,8 +212,16 @@ def main():
     args = ap.parse_args()
     cfg = yaml.safe_load(Path(args.cfg).read_text())
     dcfg = cfg['DATASET']
-    if dcfg['NAME'].upper() != 'MUSES' or tuple(dcfg['MODALS']) != MODALS:
-        raise ValueError('Expected four-sensor MUSES config in img,lidar,event,radar order')
+    global MODALS
+    modals = tuple(dcfg['MODALS'])
+    if (dcfg['NAME'].upper() != 'MUSES' or not modals or len(set(modals)) != len(modals)
+            or any(m not in CANON_MODALS for m in modals)
+            or list(modals) != [m for m in CANON_MODALS if m in modals]):
+        raise ValueError('Expected a MUSES config whose MODALS is a nonempty subset of '
+                         'img,lidar,event,radar in that order')
+    MODALS = modals
+    if args.nm_scope == 'rgb' and 'img' not in MODALS:
+        raise ValueError('--nm-scope rgb needs img in DATASET.MODALS')
     if dcfg.get('NORM_ALL_MODALS', False):
         raise ValueError('bench_nm assumes non-RGB inputs are raw/255 like the upstream loader (NORM_ALL_MODALS false)')
     if args.dataset_root:
@@ -244,7 +256,7 @@ def main():
             for r in ([args.ratio] if args.ratio is not None else [0.25, 0.5, 0.75])}
         for group, members in groups.items():
             keys = set.intersection(*(set(row) for row in members)) - {'subset'}
-            rows.append({'subset': f'{group}_mean15',
+            rows.append({'subset': f'{group}_mean{len(members)}',
                          **{key: round(sum(float(row[key]) for row in members) / len(members), 4)
                             for key in keys}})
     if len(rows) > 1:

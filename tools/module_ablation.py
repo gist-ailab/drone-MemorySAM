@@ -48,7 +48,7 @@ def rs_nn(t, hw):
 
 
 # name -> (getter, setter) pairs on `core`; setter returns restore-fn or None if N/A
-def make_toggles(core):
+def make_toggles(core, zero_idx=()):
     T = {}
 
     def attr_toggle(name, attr, value, is_param=False):
@@ -204,6 +204,28 @@ def make_toggles(core):
         # 넣어 그 센서에만 어댑터를 끈다(구조 특징 S 는 그대로 — 잔차만 뺀다). restore 는
         # 원래 집합으로 되돌린다. 실제로 걸리는 센서(applies_to True)만 등록한다.
         _sga = _enc.sga
+        if _sga.rel_head != 'none':
+            def _rel_toggle(mode):
+                def apply():
+                    saved = (_sga._rel_mode, _sga._rel_oracle_missing)
+                    _sga._rel_mode = mode
+                    if mode == 'oracle':
+                        _sga._rel_oracle_missing = frozenset(zero_idx)
+                    def restore():
+                        _sga._rel_mode, _sga._rel_oracle_missing = saved
+                    return restore
+                return apply
+            T['sga_rel_uniform'] = _rel_toggle('uniform')
+            if zero_idx:
+                T['sga_rel_oracle'] = _rel_toggle('oracle')
+        if _sga.exchange == 'guided' and zero_idx:
+            def _route_oracle():
+                saved = _sga._route_oracle_missing
+                _sga._route_oracle_missing = frozenset(zero_idx)
+                def restore():
+                    _sga._route_oracle_missing = saved
+                return restore
+            T['sga_xchg_oracle'] = _route_oracle
         if _sga.exchange != 'none':
             def _sga_xchg_off():
                 saved = _sga._xchg_off
@@ -259,6 +281,18 @@ def make_toggles(core):
         if _n_points > 1:
             # 마지막 지점을 뺀 나머지 전부를 끈다(마지막 지점만 남긴다).
             T['sga_off_mid'] = _make_skip_point(set(range(_n_points - 1)))
+    # [DRN-261222-02] 희소 센서 주입 off: 인코더가 희소 토큰을 블록에 더하지 않도록
+    # _sparse_skip 을 켠다. 주입기가 붙은 모델에만 등록한다(주입이 예측에 실제로
+    # 기여하는지 — 미배선·no-op 조기 검출).
+    if _enc is not None and getattr(_enc, 'sparse_inject', None) is not None:
+        def _sparse_inject_off():
+            saved = _enc._sparse_skip
+            _enc._sparse_skip = True
+
+            def restore():
+                _enc._sparse_skip = saved
+            return restore
+        T['sparse_inject_off'] = _sparse_inject_off
     return T
 
 
@@ -312,7 +346,7 @@ def main():
     model.eval()
     core = model.module if hasattr(model, 'module') else model
 
-    toggles = make_toggles(core)
+    toggles = make_toggles(core, zero_idx)
     req = [t.strip() for t in args.toggles.split(',') if t.strip()]
     avail = [t for t in req if t in toggles]
     skipped = [t for t in req if t not in toggles]

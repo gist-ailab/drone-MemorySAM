@@ -33,6 +33,7 @@ from .classtoken import ClassTokenLiteHead
 from .detail_branch import DetailStem
 from .hires_adapter import HiResAdapter
 from .sga import StructureGuidedAdapter
+from semseg.datasets.degrade import OP_NAMES
 from .encoder import FrozenViTEncoder, SimpleFPN, LayerNorm2d
 from .fusion import ReliabilityGatedFusion, XAttnTrunk, MeanFusionTrunk
 from .m2f_head import MaskQueryLiteHead
@@ -45,6 +46,86 @@ from .panoptic_head import MaskClsHead
 # STUFF = (7,8,11,12,13,17,19,20,21,22,23) = trainIds 0..10.
 CITYSCAPES_TRAINIDS = tuple(range(19))
 CITYSCAPES_THING_TRAINIDS = (11, 12, 13, 14, 15, 16, 17, 18)
+
+
+def _sga_rel_target(labels, apply_indices, hw):
+    """Degrader 라벨에서 적용 센서 순서의 위치별 신뢰도 목표를 만든다."""
+    with torch.no_grad():
+        mask = labels['mask16'][:, apply_indices].float()
+        b, a, h, w = mask.shape
+        if (h, w) != tuple(hw):
+            mask = F.interpolate(mask.reshape(b*a, 1, h, w), size=hw, mode='nearest').reshape(b, a, *hw)
+        presence = labels['presence'][:, apply_indices]
+        severity = labels['severity'][:, apply_indices]
+        op = labels['op'][:, apply_indices]
+        structural = {OP_NAMES.index(n) for n in ('patch_drop', 'depth_hole', 'lidar_beamdrop',
+                                                   'region_conflict', 'specular_glare')}
+        is_struct = torch.zeros_like(op, dtype=torch.bool)
+        for idx in structural:
+            is_struct |= op == idx
+        target = torch.where(is_struct[..., None, None], 1.0-mask,
+                             1.0-severity[..., None, None]*mask)
+        target = torch.where((op == 0)[..., None, None], torch.ones_like(target), target)
+        target = torch.where((presence < 0.5)[..., None, None], torch.zeros_like(target), target)
+        return target.clamp(0, 1).unsqueeze(2).expand(-1, -1, 4, -1, -1).contiguous()
+
+
+def _sga_rel_target_featdist(src, clean, apply_indices, tau, labels=None):
+    if tau <= 0:
+        raise ValueError('[SGA] REL_TAU 는 양수여야 한다.')
+    with torch.no_grad():
+        rows = []
+        for i in apply_indices:
+            slots = []
+            for k in range(4):
+                if clean[i] is None:
+                    t = torch.ones_like(src[i][k][:, 0].float())
+                else:
+                    if src[i][k].shape != clean[i][k].shape:
+                        raise ValueError('[SGA] featdist 특징 크기가 다르다.')
+                    d = 1 - F.cosine_similarity(src[i][k].float(), clean[i][k].float(), dim=1)
+                    t = torch.exp(-d / tau)
+                    t = torch.where((src[i][k] == clean[i][k]).all(dim=1),
+                                    torch.ones_like(t), t)
+                    if labels is not None:
+                        damaged = ((labels['presence'][:, i] < 0.5) | (labels['op'][:, i] != 0))
+                        t = torch.where(damaged[:, None, None], t, torch.ones_like(t))
+                slots.append(t.clamp(0, 1))
+            rows.append(torch.stack(slots, dim=1))
+        return torch.stack(rows, dim=1)
+
+
+def _sga_rel_target_hybrid(src, clean, apply_indices, tau, labels, hw, raw, raw_clean, patch):
+    """특징 거리 목표에 실제 입력 변화율로 구조적 손상 상한을 적용한다."""
+    with torch.no_grad():
+        target = _sga_rel_target_featdist(src, clean, apply_indices, tau, labels)
+        op = labels['op'][:, apply_indices]
+        structural = {OP_NAMES.index(n) for n in ('patch_drop', 'depth_hole',
+                                                   'lidar_beamdrop', 'region_conflict',
+                                                   'specular_glare')}
+        is_struct = torch.zeros_like(op, dtype=torch.bool)
+        for idx in structural:
+            is_struct |= op == idx
+        changes = []
+        for i in apply_indices:
+            if raw_clean is None or raw_clean[i] is None:
+                changes.append(torch.zeros_like(target[:, 0, 0]))
+                continue
+            num = F.avg_pool2d((raw[i].float() - raw_clean[i].float()).abs().sum(1, keepdim=True),
+                               patch, patch)
+            den = F.avg_pool2d(raw_clean[i].float().abs().sum(1, keepdim=True), patch, patch)
+            change = (num / (den + 1e-6)).clamp(0, 1)
+            change = torch.where(num >= den, torch.ones_like(change), change)
+            change = torch.where(den < 1e-6, torch.zeros_like(change), change)
+            if change.shape[-2:] != tuple(hw):
+                change = F.adaptive_avg_pool2d(change, hw)
+            changes.append(change[:, 0])
+        ceiling = (1.0 - torch.stack(changes, dim=1)).unsqueeze(2)
+        target = torch.where(is_struct[..., None, None, None],
+                             torch.minimum(target, ceiling), target)
+        absent = labels['presence'][:, apply_indices] < 0.5
+        target = torch.where(absent[..., None, None, None], 0, target)
+        return target.clamp(0, 1)
 
 
 class FPNSegHead(nn.Module):
@@ -333,6 +414,11 @@ class ReliaDINO(nn.Module):
                  sga_guide_contrast: bool = False,
                  sga_exchange: str = 'none',
                  sga_res_gate: str = 'none',
+                 sga_rel_head: str = 'none', sga_rel_sup_w: float = 0.0,
+                 sga_rel_target: str = 'label', sga_rel_tau: float = 0.3,
+                 sga_rel_input: str = 'none',
+                 sga_rel_detach: bool = True, sga_rel_self_bias: float = 4.0,
+                 sga_rel_sharp: float = 1.0, sga_restore_w: float = 0.0,
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
                  # 층을 만들지 않아 forward·state_dict 가 QAF 미도입본과 byte-동일).
                  qaf_enable: bool = False,
@@ -364,7 +450,11 @@ class ReliaDINO(nn.Module):
                  range_bias_init_lambda: float = 0.0,
                  range_bias_init_sigma: float = 1.0,
                  range_bias_per_head: bool = True,
-                 range_bias_eps: float = 1e-3):
+                 range_bias_eps: float = 1e-3,
+                 # [DRN-261222-02] 희소 센서 입력 진단 — 전용 희소 인코더 + 토큰 주입
+                 # (default None → 아래 블록이 모듈/RNG 를 전혀 건드리지 않아 forward·
+                 # state_dict 가 baseline 과 byte-동일). sparse_inject.py 참조.
+                 sparse_inject: Optional[dict] = None):
         super().__init__()
         self.modalities = list(modalities)
         self.num_modalities = len(self.modalities)
@@ -1126,6 +1216,14 @@ class ReliaDINO(nn.Module):
         self._sga_placement = 'inblock'
         self._sga_uses_stem = False
         self._sga_stem_prior = None       # per-forward stem levels(hires 재사용)
+        self._sga_rel_sup_w = float(sga_rel_sup_w)
+        self._sga_restore_w = float(sga_restore_w)
+        self._sga_rel_target_mode = str(sga_rel_target).lower()
+        self._sga_rel_tau = float(sga_rel_tau)
+        self._sga_needs_clean = bool(sga_enable and (self._sga_restore_w > 0 or self._sga_rel_target_mode in ('featdist', 'hybrid')))
+        self._sga_labels = None
+        self._sga_clean = None
+        self._sga_aux = {}
         if sga_enable:
             _guide = str(sga_guide).lower()
             _pass = str(sga_pass).lower()
@@ -1135,12 +1233,34 @@ class ReliaDINO(nn.Module):
             _guide_contrast = bool(sga_guide_contrast)
             _exchange = str(sga_exchange).lower()
             _res_gate = str(sga_res_gate).lower()
-            if _exchange not in ('none', 'guided'):
-                raise ValueError(f"[SGA] MODEL.SGA.EXCHANGE 는 none|guided 이어야 한다 "
+            _rel_head = str(sga_rel_head).lower()
+            if _exchange not in ('none', 'guided', 'reliability'):
+                raise ValueError(f"[SGA] MODEL.SGA.EXCHANGE 는 none|guided|reliability 이어야 한다 "
                                  f"(got {sga_exchange!r}).")
-            if _res_gate not in ('none', 'sensor_softmax'):
-                raise ValueError(f"[SGA] MODEL.SGA.RES_GATE 는 none|sensor_softmax 이어야 한다 "
+            if _res_gate not in ('none', 'sensor_softmax', 'reliability'):
+                raise ValueError(f"[SGA] MODEL.SGA.RES_GATE 는 none|sensor_softmax|reliability 이어야 한다 "
                                  f"(got {sga_res_gate!r}).")
+            if _rel_head not in ('none', 'private'):
+                raise ValueError('[SGA] MODEL.SGA.REL_HEAD 는 none|private 이어야 한다.')
+            if self._sga_rel_target_mode not in ('label', 'featdist', 'hybrid'):
+                raise ValueError('[SGA] MODEL.SGA.REL_TARGET 는 label|featdist|hybrid 이어야 한다.')
+            if self._sga_rel_tau <= 0 or self._sga_rel_sup_w < 0 or self._sga_restore_w < 0:
+                raise ValueError('[SGA] REL_TAU 는 양수, REL_SUP_W·RESTORE_W 는 음수가 아니어야 한다.')
+            if (_exchange == 'reliability' or _res_gate == 'reliability'
+                    or self._sga_rel_sup_w > 0 or self._sga_restore_w > 0) and _rel_head == 'none':
+                raise ValueError('[SGA] 신뢰도 교환·게이트·손실은 REL_HEAD=private 를 요구한다.')
+            if self._sga_restore_w > 0 and _exchange == 'none':
+                raise ValueError('[SGA] RESTORE_W>0 은 EXCHANGE 를 요구한다.')
+            if self._sga_rel_target_mode == 'hybrid' and (self.p42_mask_img or self.p44_local_mask):
+                # hybrid 는 손상 입력과 깨끗한 입력의 차이로 "입력이 바뀐 비율"을 잰다. 모델 안의 img 마스킹
+                # (P42 · P44)은 손상 입력에만 걸려 그 비율에 섞인다. 조용히 틀리지 않게 조합을 막는다.
+                raise ValueError('[SGA] REL_TARGET=hybrid 는 모델 안의 img 마스킹(P42_MASK_IMG · P44_LOCAL_MASK)과 '
+                                 '함께 쓸 수 없다(마스킹이 입력 변화 비율에 섞인다).')
+            if str(sga_rel_input).lower() == 'raw' and self._sga_rel_sup_w <= 0:
+                # 원본 통계 가지(Rraw)는 신뢰도 손실로만 학습된다. 손실이 없으면 gradient 를 받지 못한다.
+                raise ValueError('[SGA] REL_INPUT=raw 는 REL_SUP_W>0 을 요구한다.')
+            if self._sga_rel_target_mode in ('featdist', 'hybrid') and (_exchange == 'none' or self._sga_rel_sup_w <= 0):
+                raise ValueError('[SGA] REL_TARGET=featdist|hybrid 는 EXCHANGE 와 REL_SUP_W>0 을 요구한다.')
             if _guide not in ('side', 'self', 'side_private'):
                 raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 "
                                  f"(got {sga_guide!r}).")
@@ -1204,7 +1324,7 @@ class ReliaDINO(nn.Module):
                     _seen.add(_i)
                     _idxs.append(_i)
                 _apply_idx = tuple(sorted(_idxs))
-            if (_exchange != 'none' or _res_gate != 'none') and (
+            if (_exchange != 'none' or _res_gate != 'none' or _rel_head != 'none') and (
                     _offset_head != 'per_sensor' or _guide != 'side' or _pass != 'offsets'
                     or len(_apply_idx if _apply_idx is not None
                            else range(self.num_modalities)) < 2):
@@ -1218,11 +1338,58 @@ class ReliaDINO(nn.Module):
                 modal_indices=_modal_idx, apply_indices=_apply_idx,
                 offset_head=_offset_head, guide_weights=_guide_weights,
                 guide_contrast=_guide_contrast, exchange=_exchange,
-                res_gate=_res_gate)
+                res_gate=_res_gate, rel_head=_rel_head, rel_detach=sga_rel_detach,
+                rel_self_bias=sga_rel_self_bias, rel_sharp=sga_rel_sharp,
+                rel_input=sga_rel_input)
+            sga.restore = self._sga_restore_w > 0
             self.encoder.set_sga(sga, _place)
             self._sga_on = True
             self._sga_placement = _place
             self._sga_uses_stem = (_guide != 'self')
+
+        # ── [DRN-261222-02] 희소 센서 토큰 주입기 (default OFF) ────────────────
+        # None(키 없음·ENABLE false)이면 이 블록이 모듈·RNG 를 전혀 건드리지 않아
+        # forward·state_dict 가 baseline 과 byte-동일. **가장 마지막에 생성**(SGA 뒤
+        # 규약 — off 경로 init RNG 스트림 불변).
+        self._sparse_inject_on = False
+        if sparse_inject is not None:
+            from .sparse_inject import SparseSensorInjector
+            _si_modals = list(sparse_inject.get('MODALS', []))
+            _si_idx = []
+            for _nm in _si_modals:
+                if _nm not in self.modalities:
+                    raise ValueError(
+                        f"[SPARSE-INJECT] MODALS 의 '{_nm}' 가 DATASET.MODALS"
+                        f"({self.modalities})에 없다.")
+                _si_idx.append(self.modalities.index(_nm))
+            _si_blocks = list(sparse_inject.get('BLOCKS', [6, 12, 18]))
+            _tap = list(self.encoder.tap_layers)   # 0-indexed 블록 인덱스(오름차순)
+            if not _tap:
+                raise ValueError(
+                    "[SPARSE-INJECT] 탭이 없는 모델이다 — MODEL.TAPS.ENABLE=true 와 "
+                    "주입 블록을 포함한 LAYERS 가 필요하다.")
+            _si_slots = []
+            for _b in _si_blocks:
+                _zero = int(_b) - 1            # 1-indexed → 0-indexed
+                if _zero not in _tap:
+                    raise ValueError(
+                        f"[SPARSE-INJECT] BLOCKS 의 블록 {_b} 가 탭 목록에 없다 "
+                        f"(탭 1-indexed = {[i + 1 for i in _tap]}). 탭 블록 중에서 고를 것.")
+                _si_slots.append(_tap.index(_zero))
+            _si_slots = sorted(set(_si_slots))
+            _si_hidden = int(sparse_inject.get('HIDDEN', 32))
+            _si_enc_dim = int(sparse_inject.get('ENC_DIM', 256))
+            _si_module = SparseSensorInjector(
+                embed_dim=dim, modal_indices=_si_idx, slots=_si_slots,
+                hidden=_si_hidden, enc_dim=_si_enc_dim)
+            self.encoder.set_sparse_inject(_si_module, _si_slots)
+            self._sparse_inject_on = True
+            _rank0_si = (not torch.distributed.is_initialized()
+                         or torch.distributed.get_rank() == 0)
+            if _rank0_si:
+                print(f"[SPARSE-INJECT] modals={_si_modals} blocks={_si_blocks} "
+                      f"slots={_si_slots} hidden={_si_hidden} enc_dim={_si_enc_dim} "
+                      f"params={_si_module.num_params():,}", flush=True)
 
         # [E-LORA] 학습가능 파라미터 수 보고(plan.md "파라미터 수 보고"). LoRA 항은
         # qkv 래퍼 안의 어댑터 텐서(.base 제외)만 센다. rank0 에서 한 줄만 출력한다.
@@ -1259,10 +1426,14 @@ class ReliaDINO(nn.Module):
                                 or _sga.guide_contrast) else '')
             _xg_suffix = (f" exchange={_sga.exchange} res_gate={_sga.res_gate}"
                           if (_sga.exchange != 'none' or _sga.res_gate != 'none') else '')
+            _rel_suffix = (f" rel_head={_sga.rel_head} rel_target={self._sga_rel_target_mode} "
+                           f"rel_sup_w={self._sga_rel_sup_w} rel_detach={_sga.rel_detach} "
+                           f"restore_w={self._sga_restore_w} rel_input={_sga.rel_input}"
+                           if _sga.rel_head != 'none' else '')
             print(f"[SGA] guide={_sga.guide} pass={_sga.pass_mode} "
                   f"placement={self._sga_placement} dim={_sga.dim} "
                   f"struct_dim={_sga.struct_dim} params={_sp:,}"
-                  f" apply={_apply_names}{_head_suffix}{_xg_suffix}", flush=True)
+                  f" apply={_apply_names}{_head_suffix}{_xg_suffix}{_rel_suffix}", flush=True)
         if _rank0:
             n_lora = sum(p.numel() for n, p in self.named_parameters()
                          if p.requires_grad and '.attn.qkv.' in n and '.base.' not in n)
@@ -1414,9 +1585,15 @@ class ReliaDINO(nn.Module):
             if self._sga_uses_stem:
                 levels, per_level_pj = self.hires.spm.forward_with_per_sensor(x)
                 self._sga_stem_prior = levels
-                self.encoder.set_sga_guidance({'pj': per_level_pj, 'cache': {}})
+                guidance = {'pj': per_level_pj, 'cache': {}}
+                if self.encoder.sga.rel_input == 'raw':
+                    guidance.update(raw=x, patch=self.encoder.patch)
+                self.encoder.set_sga_guidance(guidance)
             else:
-                self.encoder.set_sga_guidance({'pj': None, 'cache': {}})
+                guidance = {'pj': None, 'cache': {}}
+                if self.encoder.sga.rel_input == 'raw':
+                    guidance.update(raw=x, patch=self.encoder.patch)
+                self.encoder.set_sga_guidance(guidance)
         if self.cmlc_enable and self.cmlc is not None:
             # CMLC 는 per_modal 과 공존 불가(init 에서 거부) → 여기선 mean 만 온다.
             stack = torch.stack(list(x), dim=0)          # (M, B, C, H, W)
@@ -1447,6 +1624,50 @@ class ReliaDINO(nn.Module):
                 finally:
                     enc._sga_skip_point, enc.collect_taps = saved_skip, saved_collect
             enc._sga_guidance['src'] = src
+        # 신뢰도 목표와 복원 기준은 현재 forward 의 열화 라벨이 있을 때만 계산한다.
+        if (self._sga_on and sga is not None and sga.rel_head != 'none'
+                and self.training and self._sga_labels is not None):
+            if getattr(self, '_last_dropped_modality', None) is not None:
+                # 모델이 스스로 지운 센서(MODEL.MODAL_DROPOUT)는 Degrader 라벨에 없다. 그대로 두면
+                # 지워진 센서의 신뢰도 목표가 1 로 잘못 만들어진다. 조용히 틀리지 않게 막는다.
+                raise ValueError('[SGA] REL_HEAD 는 MODEL.MODAL_DROPOUT 과 함께 쓸 수 없다'
+                                 '(모델이 지운 센서는 손상 라벨에 없다). TRAIN.QAF 의 열화만 쓴다.')
+            guidance = self.encoder._sga_guidance
+            hw = (x[0].shape[-2] // self.encoder.patch,
+                  x[0].shape[-1] // self.encoder.patch)
+            if self._sga_needs_clean and self._sga_clean is not None:
+                enc = self.encoder
+                saved_skip, saved_collect = enc._sga_skip_point, enc.collect_taps
+                clean = [None] * self.num_modalities
+                with torch.no_grad():
+                    enc._sga_skip_point = frozenset(range(len(enc.tap_layers)))
+                    enc.collect_taps = True
+                    try:
+                        for i in sga.apply_indices:
+                            damaged = ((self._sga_labels['presence'][:, i] < 0.5)
+                                       | (self._sga_labels['op'][:, i] != 0)).any()
+                            if damaged:
+                                enc(self._sga_clean[i], i)
+                                clean[i] = [t.detach() for t in enc.last_taps]
+                    finally:
+                        enc._sga_skip_point, enc.collect_taps = saved_skip, saved_collect
+                guidance['clean'] = clean
+            if self._sga_rel_target_mode in ('featdist', 'hybrid'):
+                if 'src' not in guidance or 'clean' not in guidance:
+                    raise ValueError('[SGA] featdist/hybrid 목표는 손상·깨끗한 사전 패스를 요구한다.')
+                if self._sga_rel_target_mode == 'hybrid':
+                    target = _sga_rel_target_hybrid(guidance['src'], guidance['clean'],
+                                                    sga.apply_indices, self._sga_rel_tau,
+                                                    self._sga_labels, hw, x,
+                                                    self._sga_clean, self.encoder.patch)
+                else:
+                    target = _sga_rel_target_featdist(guidance['src'], guidance['clean'],
+                                                       sga.apply_indices, self._sga_rel_tau,
+                                                       self._sga_labels)
+            else:
+                target = _sga_rel_target(self._sga_labels, sga.apply_indices, hw)
+            guidance['rel_target'] = target
+            sga.reliability(guidance, target.shape[-2:])
         feats, acc = [], None
         for i in range(self.num_modalities):
             feats.append(self.encoder(x[i], i))
@@ -1486,6 +1707,16 @@ class ReliaDINO(nn.Module):
         else:
             self._p43_taps = [t / float(self.num_modalities) for t in acc]
         if self._sga_on:
+            guidance = self.encoder._sga_guidance
+            self._sga_aux = {}
+            if (sga._rel_train is not None and guidance.get('rel_target') is not None
+                    and self._sga_rel_sup_w > 0):
+                self._sga_aux['sga_rel'] = self._sga_rel_sup_w * F.binary_cross_entropy_with_logits(
+                    sga._rel_train.float(), guidance['rel_target'].float())
+            terms = guidance['cache'].get('restore')
+            if terms:
+                self._sga_aux['sga_restore'] = self._sga_restore_w * torch.stack(terms).mean()
+            sga._rel_train = None
             # [SGA] 안내는 센서 루프 동안만 유효 — 루프 뒤 해제(stem prior 는 hires 호출용
             # 으로 forward 까지 유지). 순차 forward 오염 방지.
             self.encoder.set_sga_guidance(None)
@@ -1943,7 +2174,8 @@ class ReliaDINO(nn.Module):
 
     def forward(self, batched_input: List[torch.Tensor], multimask_output: bool = True,
                 gt_mask: Optional[torch.Tensor] = None,
-                qaf_labels: Optional[dict] = None):   # [P54-QAF] Degrader 라벨(열화 패스)
+                qaf_labels: Optional[dict] = None,
+                sga_clean: Optional[List[torch.Tensor]] = None):
         if self.hires_infer_mode != 'on':
             self._check_hires_infer_mode()
         # `multimask_output` kept for call-site compatibility with the SAM2 fleet.
@@ -1954,7 +2186,11 @@ class ReliaDINO(nn.Module):
         H, W = x[0].shape[-2:]
         if self.p55_capture is not None:
             self.p55_capture.clear()                       # [P55] 블록 버퍼 초기화(순차 forward 캡처)
-        feats = self._encode_all(x)                        # [P43-T2] taps here
+        self._sga_labels, self._sga_clean = qaf_labels, sga_clean
+        try:
+            feats = self._encode_all(x)                    # [P43-T2] taps here
+        finally:
+            self._sga_labels, self._sga_clean = None, None
         # [DETAIL_BRANCH] 백본과 같은 전처리 입력(마스킹/드롭 반영 후 x)으로 세부
         # 특징을 1회 계산·캐시한다. _decode 두 번(CEFR two-pass)에서 재사용하고,
         # off면 None → _apply_detail_branch 가 no-op. 학습 시 grad 는 _decode(2nd
@@ -2043,6 +2279,9 @@ class ReliaDINO(nn.Module):
                                  qaf_labels=qaf_labels,                        # [P54-QAF]
                                  qaf_pred_in=_qaf_pred_in,                     # [P55]
                                  range_map=_range_map, range_valid=_range_valid)  # [P56-B]
+        if self.training:
+            aux.update(self._sga_aux)
+            self._sga_aux = {}
         if (self.p55_gate is not None and self.training and self.p55_var_w > 0
                 and _p55_r_token is not None):
             # [P55] anti-collapse: r 공간 std 가 floor 아래면 벌점(균등으로 밀지 않음).
@@ -2615,7 +2854,13 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
     c3a = mc.get('C3_ADAPTIVE', {}) or {}              # [P52] C3 λ_c 컨트롤러
     uba = mc.get('UNIBAL_ADAPTIVE', {}) or {}          # [P52] UniBal λ_u,m 컨트롤러
     mdrop = mc.get('MODAL_DROPOUT', {}) or {}
+    sinj = mc.get('SPARSE_INJECT', {}) or {}           # [DRN-261222-02] 희소 센서 주입
     modals = cfg['DATASET']['MODALS']
+    if (bool(mdrop.get('ENABLE', False))
+            and str(((mc.get('SGA', {}) or {}).get('REL_HEAD', 'none'))).lower() != 'none'
+            and bool((mc.get('SGA', {}) or {}).get('ENABLE', False))):
+        # 모델이 스스로 지운 센서는 손상 라벨에 없다. 신뢰도 목표가 조용히 틀리지 않게 빌드에서 막는다.
+        raise ValueError('[SGA] MODEL.SGA.REL_HEAD 는 MODEL.MODAL_DROPOUT.ENABLE=true 와 함께 쓸 수 없다.')
     raw_targets = mdrop.get('TARGETS', ['img', 'depth'])
     tgt_idx = [modals.index(t) if isinstance(t, str) else int(t)
                for t in raw_targets if (not isinstance(t, str)) or (t in modals)]
@@ -2865,6 +3110,15 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         sga_guide_contrast=sga.get('GUIDE_CONTRAST', False),
         sga_exchange=sga.get('EXCHANGE', 'none'),
         sga_res_gate=sga.get('RES_GATE', 'none'),
+        sga_rel_head=sga.get('REL_HEAD', 'none'),
+        sga_rel_sup_w=sga.get('REL_SUP_W', 0.0),
+        sga_rel_target=sga.get('REL_TARGET', 'label'),
+        sga_rel_tau=sga.get('REL_TAU', 0.3),
+        sga_rel_input=sga.get('REL_INPUT', 'none'),
+        sga_rel_detach=sga.get('REL_DETACH', True),
+        sga_rel_self_bias=sga.get('REL_SELF_BIAS', 4.0),
+        sga_rel_sharp=sga.get('REL_SHARP', 1.0),
+        sga_restore_w=sga.get('RESTORE_W', 0.0),
         # [P54-QAF] 품질 인지 융합 (기본 OFF → 키 없으면 byte-동일)
         qaf_enable=qaf.get('ENABLE', False),
         qaf_mask_modals=qaf.get('MASK_MODALS', ['depth', 'lidar']),
@@ -2895,4 +3149,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         range_bias_init_sigma=rbias.get('INIT_SIGMA', 1.0),
         range_bias_per_head=rbias.get('PER_HEAD', True),
         range_bias_eps=rbias.get('EPS', 1e-3),
+        # [DRN-261222-02] 희소 센서 주입 (기본 OFF → ENABLE 참일 때만 dict 전달,
+        # 아니면 None → 모듈 미생성·byte-동일)
+        sparse_inject=(sinj if sinj.get('ENABLE', False) else None),
     )

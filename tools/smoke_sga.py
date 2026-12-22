@@ -32,6 +32,9 @@ if str(ROOT) not in sys.path:
 from semseg.models.reliadino.encoder import FrozenViTEncoder          # noqa: E402
 from semseg.models.reliadino.hires_adapter import SpatialPrior, HiResAdapter  # noqa: E402
 from semseg.models.reliadino.sga import StructureGuidedAdapter        # noqa: E402
+from semseg.models.reliadino.model import (  # noqa: E402
+    _sga_rel_target, _sga_rel_target_featdist, _sga_rel_target_hybrid)
+from semseg.datasets.degrade import OP_NAMES  # noqa: E402
 
 TAPS = [3, 6, 9, 12]       # 1-indexed → 4 탭
 HDIM = 8                   # stem(hires) 레벨 투영 차원
@@ -54,14 +57,387 @@ def make_spm(n, seed=1):
 
 def make_sga(n, guide, pass_mode, embed_dim, seed=2, apply_indices=None,
              offset_head='shared', guide_weights=False, guide_contrast=False,
-             exchange='none', res_gate='none'):
+             exchange='none', res_gate='none', rel_head='none', rel_detach=True,
+             rel_input='none'):
     torch.manual_seed(seed)
     return StructureGuidedAdapter(
         num_modalities=n, embed_dim=embed_dim, bottleneck_dim=SGA_DIM,
         struct_dim=SGA_SDIM, guide=guide, pass_mode=pass_mode, hires_dim=HDIM,
         modal_indices=tuple(range(n)), apply_indices=apply_indices,
         offset_head=offset_head, guide_weights=guide_weights,
-        guide_contrast=guide_contrast, exchange=exchange, res_gate=res_gate)
+        guide_contrast=guide_contrast, exchange=exchange, res_gate=res_gate,
+        rel_head=rel_head, rel_detach=rel_detach, rel_input=rel_input)
+
+
+def test_rel_targets():
+    labels = {'presence': torch.tensor([[0., 1., 1., 1.]]),
+              'severity': torch.tensor([[1., 0., 0.8, 0.5]]),
+              'op': torch.tensor([[1, 0, OP_NAMES.index('patch_drop'), OP_NAMES.index('gaussian_blur')]]),
+              'mask16': torch.ones(1, 4, 2, 2)}
+    t = _sga_rel_target(labels, (0, 1, 2, 3), (4, 4))
+    assert t.shape == (1, 4, 4, 4, 4)
+    assert torch.all(t[:, 0] == 0) and torch.all(t[:, 1] == 1)
+    assert torch.all(t[:, 2] == 0) and torch.allclose(t[:, 3], torch.full_like(t[:, 3], 0.5))
+    labels['mask16'][0, 2, 0, 0] = 0
+    t = _sga_rel_target(labels, (2,), (4, 4))
+    assert torch.all(t[0, 0, :, :2, :2] == 1)
+    src = [[torch.ones(1, 2, 2, 2) for _ in range(4)] for _ in range(2)]
+    clean = [[-torch.ones(1, 2, 2, 2) for _ in range(4)], None]
+    ft = _sga_rel_target_featdist(src, clean, (0, 1), 0.3)
+    assert torch.allclose(ft[:, 0], torch.full_like(ft[:, 0], torch.exp(torch.tensor(-2/0.3))))
+    assert torch.all(ft[:, 1] == 1)
+    clean[0] = src[0]
+    assert torch.allclose(_sga_rel_target_featdist(src, clean, (0, 1), 0.3),
+                          torch.ones_like(ft), atol=1e-6)
+    print('  [PASS] 신뢰도 label·featdist 목표: 결측/구조/광학/보간/동일/반대')
+
+
+def test_rel_hybrid_target():
+    indices = tuple(range(6))
+    src = [[torch.ones(1, 2, 4, 4, requires_grad=True) for _ in range(4)]
+           for _ in indices]
+    clean = [[-torch.ones(1, 2, 4, 4) for _ in range(4)] for _ in range(5)] + [None]
+    # 진폭 절반 손상은 featdist=1로 두어 변화율 0.5 상한을 직접 검사한다.
+    clean[3] = [torch.ones(1, 2, 4, 4) for _ in range(4)]
+    labels = {'presence': torch.tensor([[0., 1., 1., 1., 1., 1.]]),
+              'op': torch.tensor([[1, OP_NAMES.index('patch_drop'),
+                                   OP_NAMES.index('lidar_beamdrop'),
+                                   OP_NAMES.index('depth_hole'),
+                                   OP_NAMES.index('gaussian_blur'), 0]])}
+    raw_clean = [torch.ones(1, 3, 8, 8) for _ in indices]
+    raw_clean[2][:, :, :, :4] = 0  # 원래 비어 있던 영역
+    raw = [v.clone() for v in raw_clean]
+    raw[0].zero_()
+    raw[1][:, :, :, :4] = 0
+    raw[3][:, :, :, :4] *= 0.5
+    feat = _sga_rel_target_featdist(src, clean, indices, 0.3, labels)
+    hybrid = _sga_rel_target_hybrid(src, clean, indices, 0.3, labels,
+                                    (4, 4), raw, raw_clean, 2)
+    assert hybrid.shape == (1, 6, 4, 4, 4) and not hybrid.requires_grad
+    assert torch.all(hybrid[:, 0] == 0)
+    assert torch.all(hybrid[:, 1, :, :, :2] == 0)
+    assert torch.equal(hybrid[:, 1, :, :, 2:], feat[:, 1, :, :, 2:])
+    assert torch.equal(hybrid[:, 2], feat[:, 2])
+    assert torch.allclose(hybrid[:, 3, :, :, :2], torch.full_like(hybrid[:, 3, :, :, :2], 0.5))
+    assert torch.equal(hybrid[:, 3, :, :, 2:], feat[:, 3, :, :, 2:])
+    assert torch.equal(hybrid[:, 4], feat[:, 4])
+    assert torch.all(hybrid[:, 5] == 1)
+    assert torch.equal(_sga_rel_target_hybrid(src, clean, indices, 0.3, labels,
+                                               (4, 4), raw, None, 2), feat.where(
+                                                   labels['presence'][:, :, None, None, None] > 0.5,
+                                                   torch.zeros_like(feat)))
+    missing_clean = list(raw_clean)
+    missing_clean[1] = None
+    without_clean = _sga_rel_target_hybrid(src, clean, indices, 0.3, labels,
+                                            (4, 4), raw, missing_clean, 2)
+    assert torch.equal(without_clean[:, 1], feat[:, 1])
+    print('  [PASS] hybrid 목표: 결측·실제 변화율·원래 빈 곳·진폭 절반·광학·정상')
+
+
+def test_rel_raw_input():
+    zero = torch.zeros(1, 3, 32, 32, requires_grad=True)
+    stats = StructureGuidedAdapter._raw_stats(zero, (2, 2), 16)
+    assert stats.shape == (1, 4, 2, 2) and stats.dtype == torch.float32
+    assert not stats.requires_grad and torch.all(stats == 0)
+    half = torch.zeros(1, 3, 32, 32)
+    half[:, :, :, 16:] = 1
+    half.requires_grad_()
+    stats = StructureGuidedAdapter._raw_stats(half, (2, 2), 16)
+    assert stats.shape == (1, 4, 2, 2) and not stats.requires_grad
+    assert torch.all(stats[:, :3, :, 0] == 0)
+    assert torch.all(stats[:, 3] == 1)
+    assert torch.allclose(stats[:, 0, :, 1], torch.ones_like(stats[:, 0, :, 1]))
+    assert StructureGuidedAdapter._raw_stats(half, (1, 1), 16).shape == (1, 4, 1, 1)
+    base = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor', rel_head='private')
+    explicit_none = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                             rel_head='private', rel_input='none')
+    assert base.state_dict().keys() == explicit_none.state_dict().keys()
+    assert not hasattr(base, 'Rraw') and not hasattr(explicit_none, 'Rraw')
+    assert all(torch.equal(v, explicit_none.state_dict()[k])
+               for k, v in base.state_dict().items())
+    same_pj = _xg_guidance(2)['pj']
+    assert torch.equal(base.reliability({'pj': same_pj, 'cache': {}}, (8, 8)),
+                       explicit_none.reliability({'pj': same_pj, 'cache': {}}, (8, 8)))
+    raw = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                   rel_head='private', rel_input='raw')
+    assert all(raw.R[s][0].in_channels == base.R[s][0].in_channels for s in range(2))
+    assert len(raw.Rraw) == 2 and all(raw.Rraw[s][0].in_channels == 4 for s in range(2))
+    assert all(torch.all(raw.Rraw[s][2].bias == 0) for s in range(2))
+    partial = make_sga(3, 'side', 'offsets', 16, offset_head='per_sensor',
+                       rel_head='private', rel_input='raw', apply_indices=(0, 2))
+    assert len(partial.Rraw[1]) == 0
+    guide = _xg_guidance(2)
+    guide.update(raw=[half, zero], patch=16)
+    raw.reliability(guide, (8, 8))
+    assert set(guide['cache']['raw_stats']) == {0, 1}
+    assert not guide['cache']['raw_stats'][0].requires_grad
+    try:
+        make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor', rel_input='raw')
+    except ValueError as exc:
+        assert 'REL_HEAD' in str(exc)
+    else:
+        raise AssertionError('REL_INPUT=raw + REL_HEAD=none 허용')
+    print('  [PASS] raw 입력: 4채널·전역 존재·별도 가지·캐시·머리 필수')
+
+
+def test_rel_default_equivalence():
+    a = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor')
+    b = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                 rel_head='none', rel_detach=True)
+    sa, sb = a.state_dict(), b.state_dict()
+    assert list(sa) == list(sb) and all(torch.equal(sa[k], sb[k]) for k in sa)
+    X = torch.randn(1, 16, 8, 8)
+    assert torch.equal(a.apply(X, 0, 0, _xg_guidance(2)),
+                       b.apply(X, 0, 0, _xg_guidance(2)))
+    s = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                 exchange='reliability', rel_head='private')
+    assert all(head.out_channels == 27 for per in s.P for head in per)
+    assert not hasattr(s, 'xchg_gain')
+    X0 = s.apply(X, 0, 0, _xg_guidance(2))
+    assert torch.equal(X0, X)
+    print('  [PASS] 신뢰도 기본값 불변: state_dict 키·값·출력, 새 교환 P=27·초기 잔차 0')
+
+
+def test_rel_head_and_options():
+    kwargs = dict(offset_head='per_sensor', rel_head='private')
+    sga = make_sga(2, 'side', 'offsets', 16, **kwargs)
+    guide = _xg_guidance(2)
+    rho = sga.reliability(guide, (8, 8))
+    assert rho.shape == (1, 2, 4, 8, 8) and torch.all(rho == 2)
+    rho.sum().backward()
+    assert all(p.grad is None for p in sga.fold.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in sga.R.parameters())
+    partial = make_sga(3, 'side', 'offsets', 16, offset_head='per_sensor',
+                       rel_head='private', apply_indices=(2, 0))
+    assert partial.apply_indices == (0, 2) and len(partial.R[1]) == 0
+    with torch.no_grad():
+        partial.R[0][2].bias.fill_(1)
+        partial.R[2][2].bias.fill_(3)
+    ordered = partial.reliability(_xg_guidance(3), (8, 8))
+    assert torch.all(ordered[:, 0] == 1) and torch.all(ordered[:, 1] == 3)
+    for opts in ({'exchange': 'reliability'}, {'res_gate': 'reliability'}):
+        try:
+            make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor', **opts)
+            raise AssertionError('REL_HEAD 누락 허용')
+        except ValueError:
+            pass
+    try:
+        make_sga(1, 'side', 'offsets', 16, **kwargs)
+        raise AssertionError('적용 센서 1개 허용')
+    except ValueError:
+        pass
+    print('  [PASS] 신뢰도 머리: 초기 2.0·순서·입력 detach·옵션 오류')
+
+
+def test_rel_exchange_gate():
+    sga = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                   exchange='reliability', res_gate='reliability', rel_head='private').eval()
+    sga.stash_guidance = True
+    X = torch.randn(1, 16, 8, 8)
+    guide = _xg_guidance(2)
+    with torch.no_grad():
+        for sensor in range(2):
+            sga.apply(X, sensor, 0, guide)
+    w = sga._last_mixw[(0, 0)]
+    assert torch.allclose(w.sum(1), torch.ones_like(w[:, 0]))
+    expected = torch.exp(torch.tensor(4.))/(torch.exp(torch.tensor(4.))+1)
+    assert torch.allclose(w[:, 0].mean(), expected, atol=1e-5)
+    assert torch.allclose(sum(sga._last_gate[(i, 0)] for i in range(2)), torch.full_like(sga._last_gate[(0, 0)], 2.0))
+    sga._gate_off = True
+    sga._reset_stash()
+    with torch.no_grad():
+        sga.apply(X, 0, 0, _xg_guidance(2))
+    assert torch.all(sga._last_gate[(0, 0)] == 1)
+    sga._rel_mode = 'oracle'; sga._rel_oracle_missing = frozenset({1})
+    sga._gate_off = False
+    sga._reset_stash()
+    with torch.no_grad():
+        for sensor in range(2):
+            sga.apply(X, sensor, 0, _xg_guidance(2))
+    assert torch.all(sga._last_rel[:, 1] == -6)
+    assert all((sga._last_mixw[(i, 0)][:, 1] < 1e-3).all() for i in range(2))
+    sga._rel_mode = 'uniform'; sga._reset_stash()
+    with torch.no_grad():
+        sga.apply(X, 0, 0, _xg_guidance(2))
+    assert torch.all(sga._last_rel == 0)
+    sga.train(); sga._reset_stash()
+    sga.apply(X, 0, 0, _xg_guidance(2))
+    assert sga._last_rel is None and sga._last_mixw is None
+    print('  [PASS] 신뢰도 혼합·게이트: 축 합·초기 자기 무게·oracle/uniform·stash')
+
+
+def test_rel_grad_restore_autocast():
+    def setup(detach):
+        s = make_sga(2, 'side', 'offsets', 16, offset_head='per_sensor',
+                     exchange='reliability', rel_head='private', rel_detach=detach)
+        randomize_U(s)
+        with torch.no_grad():
+            for sensor in range(2):
+                s.R[sensor][2].weight.normal_(std=0.1)
+                s.R[sensor][2].bias[sensor].add_(1)
+        return s
+    for detach in (True, False):
+        s = setup(detach)
+        guide = _xg_guidance(2)
+        X = torch.randn(1, 16, 8, 8)
+        task = sum(s.apply(X, i, k, guide).square().mean()
+                   for i in range(2) for k in range(4))
+        task.backward()
+        r_grad = sum(float(p.grad.abs().sum()) for p in s.R.parameters() if p.grad is not None)
+        assert (r_grad == 0) if detach else (r_grad > 0)
+        for name in ('rel_self_bias', 'rel_sharp'):
+            assert _nonzero_grad(getattr(s, name)), name
+        assert _nonzero_grad(s.W[0]) and _nonzero_grad(s.up[0][0][2].weight)
+        assert _nonzero_grad(s.down[0][0][1].weight)
+        if detach:
+            s.zero_grad(set_to_none=True)
+            guide = _xg_guidance(2)
+            F.binary_cross_entropy_with_logits(s.reliability(guide, (8, 8)),
+                                               torch.zeros(1, 2, 4, 8, 8)).backward()
+            assert any(_nonzero_grad(p) for p in s.R.parameters())
+    s = setup(True)
+    s.restore = True
+    guide = _xg_guidance(2)
+    target = torch.randn(1, 16, 8, 8, requires_grad=True)
+    guide['clean'] = [[target.detach() for _ in range(4)], None]
+    guide['rel_target'] = torch.zeros(1, 2, 4, 8, 8)
+    out = s.apply(torch.randn(1, 16, 8, 8), 0, 0, guide)
+    assert len(guide['cache']['restore']) == 1
+    guide['cache']['restore'][0].backward()
+    assert target.grad is None and _nonzero_grad(s.up[0][0][2].weight)
+    assert _nonzero_grad(s.down[0][0][1].weight) and _nonzero_grad(s.W[0])
+    guide = _xg_guidance(2)
+    guide['clean'] = [[target.detach() for _ in range(4)], None]
+    guide['rel_target'] = torch.ones(1, 2, 4, 8, 8)
+    s.apply(torch.randn(1, 16, 8, 8), 0, 0, guide)
+    assert 'restore' not in guide['cache']
+    s.eval()
+    with torch.no_grad(), torch.autocast(device_type='cpu', dtype=torch.bfloat16):
+        out = s.apply(torch.randn(1, 16, 8, 8), 0, 0, _xg_guidance(2))
+    assert torch.isfinite(out.float()).all()
+    print('  [PASS] 신뢰도 gradient·복원: detach 분리·R/BCE·down/up/W·마스크·bf16')
+
+
+def test_guided_route_oracle():
+    s = make_sga(3, 'side', 'offsets', 16, offset_head='per_sensor', exchange='guided').eval()
+    s.stash_guidance = True
+    s._route_oracle_missing = frozenset({1})
+    X = torch.randn(1, 16, 8, 8)
+    with torch.no_grad():
+        s.apply(X, 0, 0, _xg_guidance(3))
+        a, _ = s._last_route[(0, 0)]
+        assert torch.all(a[:, 0] == 0) and torch.allclose(a[:, 1], torch.ones_like(a[:, 1]))
+        s.apply(X, 1, 0, _xg_guidance(3))
+        _, borrow = s._last_route[(1, 0)]
+        assert torch.all(borrow == 2)
+    print('  [PASS] guided 출처 oracle: 결측 출처 0·재정규화·결측 수신 borrow 2')
+
+
+def test_rel_model_integration():
+    from tools.smoke_hires_adapter import _base_cfg, _hires_block, _taps_block
+    from semseg.models.reliadino.model import build_reliadino
+    cfg = _base_cfg(64)
+    cfg['DATASET']['MODALS'] = ['img', 'depth']
+    m = cfg['MODEL']
+    m['HIRES_ADAPTER'] = _hires_block()
+    m['TAPS'] = _taps_block()
+    m['SGA'] = {'ENABLE': True, 'OFFSET_HEAD': 'per_sensor',
+                'REL_HEAD': 'private', 'REL_SUP_W': 0.2,
+                'REL_TARGET': 'featdist', 'EXCHANGE': 'reliability',
+                'RESTORE_W': 0.1, 'STRUCT_DIM': 16, 'DIM': 8}
+    net = build_reliadino(cfg, 6).train()
+    assert net._sga_needs_clean
+    clean = [torch.randn(1, 3, 64, 64) for _ in range(2)]
+    x = [clean[0].clone(), torch.zeros_like(clean[1])]
+    labels = {'presence': torch.tensor([[1., 0.]]),
+              'severity': torch.tensor([[0., 1.]]),
+              'op': torch.tensor([[0, 1]]),
+              'mask16': torch.ones(1, 2, 4, 4)}
+    gt = torch.zeros(1, 64, 64, dtype=torch.long)
+    _, _, aux = net(x, True, gt_mask=gt, qaf_labels=labels, sga_clean=clean)
+    assert 'sga_rel' in aux and 'sga_restore' in aux
+    (aux['sga_rel'] + aux['sga_restore']).backward()
+    assert _nonzero_grad(net.encoder.sga.R[0][2].bias)
+    assert net.encoder.sga._rel_train is None
+    print('  [PASS] 모델 단일 패스: featdist·깨끗한 사전 패스·BCE/복원 aux·backward')
+
+
+def test_rel_hybrid_raw_model_integration():
+    import importlib
+    from unittest.mock import patch
+    from tools.smoke_hires_adapter import _base_cfg, _hires_block, _taps_block
+    from semseg.models.reliadino.model import build_reliadino
+    cfg = _base_cfg(64)
+    cfg['DATASET']['MODALS'] = ['img', 'depth']
+    m = cfg['MODEL']
+    m['HIRES_ADAPTER'] = _hires_block()
+    m['TAPS'] = _taps_block()
+    m['SGA'] = {'ENABLE': True, 'OFFSET_HEAD': 'per_sensor',
+                'REL_HEAD': 'private', 'REL_SUP_W': 0.2,
+                'REL_TARGET': 'hybrid', 'REL_INPUT': 'raw',
+                'EXCHANGE': 'reliability', 'RESTORE_W': 0.1,
+                'STRUCT_DIM': 16, 'DIM': 8}
+    net = build_reliadino(cfg, 6).train()
+    assert net._sga_needs_clean
+    clean = [torch.randn(1, 3, 64, 64) for _ in range(2)]
+    x = [clean[0].clone(), torch.zeros_like(clean[1])]
+    labels = {'presence': torch.tensor([[1., 0.]]),
+              'severity': torch.tensor([[0., 1.]]),
+              'op': torch.tensor([[0, 1]]),
+              'mask16': torch.ones(1, 2, 4, 4)}
+    captured = []
+    rel_model = importlib.import_module('semseg.models.reliadino.model')
+    original = rel_model._sga_rel_target_hybrid
+
+    def record_target(*args):
+        target = original(*args)
+        captured.append(target.detach().clone())
+        return target
+
+    gt = torch.zeros(1, 64, 64, dtype=torch.long)
+    with patch.object(rel_model, '_sga_rel_target_hybrid', side_effect=record_target):
+        _, _, aux = net(x, True, gt_mask=gt, qaf_labels=labels, sga_clean=clean)
+    assert len(captured) == 1 and torch.all(captured[0][:, 1] == 0)
+    assert 'sga_rel' in aux and torch.isfinite(aux['sga_rel'])
+    assert 'sga_restore' in aux and torch.isfinite(aux['sga_restore'])
+    (aux['sga_rel'] + aux['sga_restore']).backward()
+    assert _nonzero_grad(net.encoder.sga.R[0][2].bias)
+    assert any(_nonzero_grad(p) for p in net.encoder.sga.Rraw.parameters())
+    from semseg.optimizers import get_optimizer
+    optimizer = get_optimizer(net, 'adamw', 1e-4)
+    optimized = {id(p) for group in optimizer.param_groups for p in group['params']}
+    assert all(id(p) in optimized for p in net.encoder.sga.R.parameters())
+    assert all(id(p) in optimized for p in net.encoder.sga.Rraw.parameters())
+    print('  [PASS] 모델 통합: hybrid·raw·reliability·복원·결측 목표 0·backward')
+
+
+def test_rel_model_option_errors():
+    from tools.smoke_hires_adapter import _base_cfg, _hires_block, _taps_block
+    from semseg.models.reliadino.model import build_reliadino
+    base = _base_cfg(64)
+    base['DATASET']['MODALS'] = ['img', 'depth']
+    base['MODEL']['HIRES_ADAPTER'] = _hires_block()
+    base['MODEL']['TAPS'] = _taps_block()
+    cases = [
+        {'EXCHANGE': 'reliability'}, {'RES_GATE': 'reliability'},
+        {'REL_SUP_W': 0.1}, {'RESTORE_W': 0.1, 'EXCHANGE': 'guided'},
+        {'REL_HEAD': 'private', 'OFFSET_HEAD': 'shared'},
+        {'REL_HEAD': 'private', 'EXCHANGE': 'none', 'RESTORE_W': 0.1},
+        {'REL_HEAD': 'private', 'REL_TARGET': 'featdist', 'REL_SUP_W': 0.1},
+        {'REL_HEAD': 'private', 'REL_TARGET': 'featdist', 'EXCHANGE': 'guided'},
+        {'REL_INPUT': 'raw'},
+    ]
+    for options in cases:
+        cfg = {'MODEL': dict(base['MODEL']), 'DATASET': base['DATASET'], 'TRAIN': base['TRAIN']}
+        cfg['MODEL']['SGA'] = {'ENABLE': True, 'OFFSET_HEAD': 'per_sensor',
+                               'STRUCT_DIM': 16, 'DIM': 8, **options}
+        try:
+            build_reliadino(cfg, 6)
+        except ValueError as exc:
+            assert '[SGA]' in str(exc), (options, exc)
+        else:
+            raise AssertionError(f'옵션 오류를 허용했다: {options}')
+    print('  [PASS] 모델 옵션 오류: 머리·복원·featdist·구조 선행 조건')
 
 
 def inputs(n, S=128, seed=1234):
@@ -1291,6 +1667,17 @@ def main():
     test_xg_gate_gradient()
     test_xg_autocast()
     test_xg_stash()
+    test_rel_default_equivalence()
+    test_rel_targets()
+    test_rel_hybrid_target()
+    test_rel_raw_input()
+    test_rel_head_and_options()
+    test_rel_exchange_gate()
+    test_rel_grad_restore_autocast()
+    test_guided_route_oracle()
+    test_rel_model_integration()
+    test_rel_hybrid_raw_model_integration()
+    test_rel_model_option_errors()
     print("ALL PASS")
     return 0
 
