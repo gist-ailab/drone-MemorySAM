@@ -58,3 +58,11 @@
 - GPU 실행은 이 세션이 확인하지 못했다. CPU 확인 내용은 `log.md`.
 
 ## 정정
+
+- 2026-12-22(실행 전): 설계를 수정판으로 바꿨다. 팔 A(DRN-261221-01) 중간 점검에서 신뢰도 정답과 머리 입력의 결함 두 가지를 확인했고, 이 항목은 같은 정답 · 머리를 쓴다.
+  - config: `configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9sgaPerCRXHSL_s2_768.yaml`(md5 cf88d436c630d4471a8b79c5400b6e8b). 위 본문의 `…A2L9sgaPerCRXSL…` 는 쓰지 않는다.
+  - 바뀐 것: `REL_TARGET` featdist → hybrid, `REL_INPUT: raw` 추가. 복원 감독(`RESTORE_W 0.5`)은 그대로다. 비교 대상은 팔 A 수정판(DRN-261222-01)이다.
+  - 기준: 기제 M2 · M3 를 `tasks/DRN-261222-01/plan.md` 3절과 같게 바꿨다. 점수 기준은 그대로다. 정본은 `lab-plan show DRN-261221-02`(edit 이력에 사유).
+  - 기동 직후 확인값: `params=2,089,740`, `total_trainable=76,052,585`, `rel_target=hybrid … restore_w=0.5 rel_input=raw`.
+  - 기동은 user 확인 뒤에 다시 요청한다. monitoring 세션이 체인에서 이 항목의 옛 config 를 빼 두었다.
+

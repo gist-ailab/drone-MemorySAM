@@ -95,6 +95,39 @@ def _sga_rel_target_featdist(src, clean, apply_indices, tau, labels=None):
         return torch.stack(rows, dim=1)
 
 
+def _sga_rel_target_hybrid(src, clean, apply_indices, tau, labels, hw, raw, raw_clean, patch):
+    """특징 거리 목표에 실제 입력 변화율로 구조적 손상 상한을 적용한다."""
+    with torch.no_grad():
+        target = _sga_rel_target_featdist(src, clean, apply_indices, tau, labels)
+        op = labels['op'][:, apply_indices]
+        structural = {OP_NAMES.index(n) for n in ('patch_drop', 'depth_hole',
+                                                   'lidar_beamdrop', 'region_conflict',
+                                                   'specular_glare')}
+        is_struct = torch.zeros_like(op, dtype=torch.bool)
+        for idx in structural:
+            is_struct |= op == idx
+        changes = []
+        for i in apply_indices:
+            if raw_clean is None or raw_clean[i] is None:
+                changes.append(torch.zeros_like(target[:, 0, 0]))
+                continue
+            num = F.avg_pool2d((raw[i].float() - raw_clean[i].float()).abs().sum(1, keepdim=True),
+                               patch, patch)
+            den = F.avg_pool2d(raw_clean[i].float().abs().sum(1, keepdim=True), patch, patch)
+            change = (num / (den + 1e-6)).clamp(0, 1)
+            change = torch.where(num >= den, torch.ones_like(change), change)
+            change = torch.where(den < 1e-6, torch.zeros_like(change), change)
+            if change.shape[-2:] != tuple(hw):
+                change = F.adaptive_avg_pool2d(change, hw)
+            changes.append(change[:, 0])
+        ceiling = (1.0 - torch.stack(changes, dim=1)).unsqueeze(2)
+        target = torch.where(is_struct[..., None, None, None],
+                             torch.minimum(target, ceiling), target)
+        absent = labels['presence'][:, apply_indices] < 0.5
+        target = torch.where(absent[..., None, None, None], 0, target)
+        return target.clamp(0, 1)
+
+
 class FPNSegHead(nn.Module):
     """Light query-free head: upsample every pyramid level to stride 4, sum,
     two 3x3 conv blocks, 1x1 classifier. (GOOSE/SemanticFPN-style.)"""
@@ -383,6 +416,7 @@ class ReliaDINO(nn.Module):
                  sga_res_gate: str = 'none',
                  sga_rel_head: str = 'none', sga_rel_sup_w: float = 0.0,
                  sga_rel_target: str = 'label', sga_rel_tau: float = 0.3,
+                 sga_rel_input: str = 'none',
                  sga_rel_detach: bool = True, sga_rel_self_bias: float = 4.0,
                  sga_rel_sharp: float = 1.0, sga_restore_w: float = 0.0,
                  # [P54-QAF] 품질 인지 융합 (default OFF → 융합이 QualityHead·self-attn
@@ -1182,7 +1216,7 @@ class ReliaDINO(nn.Module):
         self._sga_restore_w = float(sga_restore_w)
         self._sga_rel_target_mode = str(sga_rel_target).lower()
         self._sga_rel_tau = float(sga_rel_tau)
-        self._sga_needs_clean = bool(sga_enable and (self._sga_restore_w > 0 or self._sga_rel_target_mode == 'featdist'))
+        self._sga_needs_clean = bool(sga_enable and (self._sga_restore_w > 0 or self._sga_rel_target_mode in ('featdist', 'hybrid')))
         self._sga_labels = None
         self._sga_clean = None
         self._sga_aux = {}
@@ -1204,8 +1238,8 @@ class ReliaDINO(nn.Module):
                                  f"(got {sga_res_gate!r}).")
             if _rel_head not in ('none', 'private'):
                 raise ValueError('[SGA] MODEL.SGA.REL_HEAD 는 none|private 이어야 한다.')
-            if self._sga_rel_target_mode not in ('label', 'featdist'):
-                raise ValueError('[SGA] MODEL.SGA.REL_TARGET 는 label|featdist 이어야 한다.')
+            if self._sga_rel_target_mode not in ('label', 'featdist', 'hybrid'):
+                raise ValueError('[SGA] MODEL.SGA.REL_TARGET 는 label|featdist|hybrid 이어야 한다.')
             if self._sga_rel_tau <= 0 or self._sga_rel_sup_w < 0 or self._sga_restore_w < 0:
                 raise ValueError('[SGA] REL_TAU 는 양수, REL_SUP_W·RESTORE_W 는 음수가 아니어야 한다.')
             if (_exchange == 'reliability' or _res_gate == 'reliability'
@@ -1213,8 +1247,16 @@ class ReliaDINO(nn.Module):
                 raise ValueError('[SGA] 신뢰도 교환·게이트·손실은 REL_HEAD=private 를 요구한다.')
             if self._sga_restore_w > 0 and _exchange == 'none':
                 raise ValueError('[SGA] RESTORE_W>0 은 EXCHANGE 를 요구한다.')
-            if self._sga_rel_target_mode == 'featdist' and (_exchange == 'none' or self._sga_rel_sup_w <= 0):
-                raise ValueError('[SGA] REL_TARGET=featdist 는 EXCHANGE 와 REL_SUP_W>0 을 요구한다.')
+            if self._sga_rel_target_mode == 'hybrid' and (self.p42_mask_img or self.p44_local_mask):
+                # hybrid 는 손상 입력과 깨끗한 입력의 차이로 "입력이 바뀐 비율"을 잰다. 모델 안의 img 마스킹
+                # (P42 · P44)은 손상 입력에만 걸려 그 비율에 섞인다. 조용히 틀리지 않게 조합을 막는다.
+                raise ValueError('[SGA] REL_TARGET=hybrid 는 모델 안의 img 마스킹(P42_MASK_IMG · P44_LOCAL_MASK)과 '
+                                 '함께 쓸 수 없다(마스킹이 입력 변화 비율에 섞인다).')
+            if str(sga_rel_input).lower() == 'raw' and self._sga_rel_sup_w <= 0:
+                # 원본 통계 가지(Rraw)는 신뢰도 손실로만 학습된다. 손실이 없으면 gradient 를 받지 못한다.
+                raise ValueError('[SGA] REL_INPUT=raw 는 REL_SUP_W>0 을 요구한다.')
+            if self._sga_rel_target_mode in ('featdist', 'hybrid') and (_exchange == 'none' or self._sga_rel_sup_w <= 0):
+                raise ValueError('[SGA] REL_TARGET=featdist|hybrid 는 EXCHANGE 와 REL_SUP_W>0 을 요구한다.')
             if _guide not in ('side', 'self', 'side_private'):
                 raise ValueError(f"[SGA] GUIDE 는 side|self|side_private 이어야 한다 "
                                  f"(got {sga_guide!r}).")
@@ -1293,7 +1335,8 @@ class ReliaDINO(nn.Module):
                 offset_head=_offset_head, guide_weights=_guide_weights,
                 guide_contrast=_guide_contrast, exchange=_exchange,
                 res_gate=_res_gate, rel_head=_rel_head, rel_detach=sga_rel_detach,
-                rel_self_bias=sga_rel_self_bias, rel_sharp=sga_rel_sharp)
+                rel_self_bias=sga_rel_self_bias, rel_sharp=sga_rel_sharp,
+                rel_input=sga_rel_input)
             sga.restore = self._sga_restore_w > 0
             self.encoder.set_sga(sga, _place)
             self._sga_on = True
@@ -1337,7 +1380,8 @@ class ReliaDINO(nn.Module):
                           if (_sga.exchange != 'none' or _sga.res_gate != 'none') else '')
             _rel_suffix = (f" rel_head={_sga.rel_head} rel_target={self._sga_rel_target_mode} "
                            f"rel_sup_w={self._sga_rel_sup_w} rel_detach={_sga.rel_detach} "
-                           f"restore_w={self._sga_restore_w}" if _sga.rel_head != 'none' else '')
+                           f"restore_w={self._sga_restore_w} rel_input={_sga.rel_input}"
+                           if _sga.rel_head != 'none' else '')
             print(f"[SGA] guide={_sga.guide} pass={_sga.pass_mode} "
                   f"placement={self._sga_placement} dim={_sga.dim} "
                   f"struct_dim={_sga.struct_dim} params={_sp:,}"
@@ -1493,9 +1537,15 @@ class ReliaDINO(nn.Module):
             if self._sga_uses_stem:
                 levels, per_level_pj = self.hires.spm.forward_with_per_sensor(x)
                 self._sga_stem_prior = levels
-                self.encoder.set_sga_guidance({'pj': per_level_pj, 'cache': {}})
+                guidance = {'pj': per_level_pj, 'cache': {}}
+                if self.encoder.sga.rel_input == 'raw':
+                    guidance.update(raw=x, patch=self.encoder.patch)
+                self.encoder.set_sga_guidance(guidance)
             else:
-                self.encoder.set_sga_guidance({'pj': None, 'cache': {}})
+                guidance = {'pj': None, 'cache': {}}
+                if self.encoder.sga.rel_input == 'raw':
+                    guidance.update(raw=x, patch=self.encoder.patch)
+                self.encoder.set_sga_guidance(guidance)
         if self.cmlc_enable and self.cmlc is not None:
             # CMLC 는 per_modal 과 공존 불가(init 에서 거부) → 여기선 mean 만 온다.
             stack = torch.stack(list(x), dim=0)          # (M, B, C, H, W)
@@ -1554,12 +1604,18 @@ class ReliaDINO(nn.Module):
                     finally:
                         enc._sga_skip_point, enc.collect_taps = saved_skip, saved_collect
                 guidance['clean'] = clean
-            if self._sga_rel_target_mode == 'featdist':
+            if self._sga_rel_target_mode in ('featdist', 'hybrid'):
                 if 'src' not in guidance or 'clean' not in guidance:
-                    raise ValueError('[SGA] featdist 목표는 손상·깨끗한 사전 패스를 요구한다.')
-                target = _sga_rel_target_featdist(guidance['src'], guidance['clean'],
-                                                   sga.apply_indices, self._sga_rel_tau,
-                                                   self._sga_labels)
+                    raise ValueError('[SGA] featdist/hybrid 목표는 손상·깨끗한 사전 패스를 요구한다.')
+                if self._sga_rel_target_mode == 'hybrid':
+                    target = _sga_rel_target_hybrid(guidance['src'], guidance['clean'],
+                                                    sga.apply_indices, self._sga_rel_tau,
+                                                    self._sga_labels, hw, x,
+                                                    self._sga_clean, self.encoder.patch)
+                else:
+                    target = _sga_rel_target_featdist(guidance['src'], guidance['clean'],
+                                                       sga.apply_indices, self._sga_rel_tau,
+                                                       self._sga_labels)
             else:
                 target = _sga_rel_target(self._sga_labels, sga.apply_indices, hw)
             guidance['rel_target'] = target
@@ -3009,6 +3065,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         sga_rel_sup_w=sga.get('REL_SUP_W', 0.0),
         sga_rel_target=sga.get('REL_TARGET', 'label'),
         sga_rel_tau=sga.get('REL_TAU', 0.3),
+        sga_rel_input=sga.get('REL_INPUT', 'none'),
         sga_rel_detach=sga.get('REL_DETACH', True),
         sga_rel_self_bias=sga.get('REL_SELF_BIAS', 4.0),
         sga_rel_sharp=sga.get('REL_SHARP', 1.0),
