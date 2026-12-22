@@ -25,3 +25,10 @@ append-only, 최신이 아래. 수치는 결과 파일 경로로.
 - 고친 것: 센서 목록을 config 의 `DATASET.MODALS`(img · lidar · event · radar 순서를 지킨 부분 집합)에서 읽고, 조합 수를 센서 수에서 정한다. 요약 행 이름은 `emm_mean{조합 수}`(4센서는 지금처럼 `emm_mean15`, 이 런은 `emm_mean7`). img 가 없으면 `--nm-scope rgb` 를 거부한다.
 - 확인(CPU, 모델 없이 조합 함수만): 4센서 config 에서 emm 15 · rmm 45 · nm 3 경우의 이름과 출력 텐서가 바꾸기 전과 같다. 3센서(lidar · event · radar)는 emm 7조합, 각 조합이 남기는 센서가 이름과 같다. `--subset lidar,radar` 도 동작한다. GPU 전체 실행은 하지 않았다.
 
+## 2026-12-23 04시 RGB 없는 모델의 평가 실패 수정 (method)
+
+- manager 요청(method 수신함 `20261222-205013-request-54002f67`, 12-22 20:55)을 이 세션이 7시간 늦게 처리했다. 학습은 12-22 20:42 완주, val-best epoch25_61.53(md5 0f2fa8c7…), 학습기 val 은 epoch 25 뒤 50.01 ~ 53.33 으로 급락했다(원인 미확인).
+- 원인: `tools/eval_muses_official.py:217` 과 `tools/muses_robust_eval.py` 가 날씨/시간대를 `meta['paths']['img']` 에서 읽어 RGB 없는 모델에서 KeyError.
+- 고친 것: `tools/muses_robust_eval.py` 만. 첫 센서(`MODALS[0]`)의 경로에서 조건을 읽는다. 가드 대상인 `eval_muses_official.py` 는 고치지 않았다.
+- 가드 도구를 고치지 않아도 되는 근거: 같은 체크포인트의 저장된 보고서를 대조하면 두 도구의 공식 val 이 같다(모델 4개, 평가 1536, 전체 · 클래스별 · 조건 8칸 최대 차 0.0000). 따라서 RGB 없는 모델의 공식 val 은 `muses_robust_eval.py --protocol clean`(또는 emm 의 전 센서 행)으로 잰다.
+- 확인(CPU, 가짜 모델 · 실제 val 영상): LiDAR 하나 clean, 센서 셋 emm 7조합이 끝까지 돈다. 4센서 보고서는 바꾸기 전과 같다. val 250장에서 세 센서 경로의 조건이 RGB 경로와 모두 같다. 실제 체크포인트로 GPU 에서 돌리지는 않았다.

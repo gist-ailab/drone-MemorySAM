@@ -147,7 +147,9 @@ def evaluate_case(name, apply, model, loader, n, class_names, device, args, geom
                                  mode='bilinear', align_corners=False).argmax(1)[0]
             gt = meta['orig_label'][0].to(device)
             accumulate(hist_full, gt, pred, n)
-            img_path = Path(meta['paths']['img'][0])
+            # [DRN-261221-03 · 261222-02] RGB 없는 모델도 재도록 첫 센서의 경로에서 날씨/시간대를 읽는다.
+            # 모든 센서가 같은 {split}/{weather}/{tod}/ 배치라 조건은 같고, 4센서면 첫 센서가 img 라 전과 같다.
+            img_path = Path(meta['paths'][MODALS[0]][0])
             cond = '/'.join(img_path.parts[-3:-1])
             if cond not in hist_cond:
                 hist_cond[cond] = torch.zeros_like(hist_full)
