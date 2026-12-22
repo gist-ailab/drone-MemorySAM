@@ -134,8 +134,9 @@ def registry():
     if not isinstance(data, dict):
         raise ValueError("servers.yaml must be a mapping")
     for alias, spec in data.items():
-        if not isinstance(spec.get("gpus"), list) or not spec["gpus"]:
-            raise ValueError(f"{alias}: empty gpus list")
+        if not isinstance(spec.get("gpus"), list):
+            raise ValueError(f"{alias}: gpus must be a list")
+        # 빈 목록 = 그 서버를 잠시 배치 대상에서 뺀다(동기화·점검은 계속).
         if spec.get("launcher") not in ("tmux", "setsid"):
             raise ValueError(f"{alias}: invalid launcher")
     return data
