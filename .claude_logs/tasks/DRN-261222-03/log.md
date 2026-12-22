@@ -10,3 +10,6 @@
   - ViT-L 4센서 (가) 모델: 실제 512×1024 표본으로 학습 모드 forward · backward 유한(CPU 98초), 학습 파라미터 73,962,845(기존 단일 패스와 같음).
   - ViT-L 4센서 (나) 모델(공유 안내 SGA, `[SGA] guide=side pass=offsets placement=inblock dim=32 struct_dim=128 params=1,377,632`): 같은 표본으로 학습 모드 forward · backward 유한(CPU 103초, 최대 상주 메모리 21GB), 학습 파라미터 75,340,477. 첫 시도는 (가) 뒤 (나) 단계에서 도구 시간 제한으로 끊겨(SIGTERM) 따로 다시 돌렸다.
 - user 직접 기동 동의(이 세션): "응 amphibious 에서 단일 패스부터 기동 요청해줘". 두 항목을 queued 로 바꿨다.
+- 코드 · config 는 develop d0093d0(허브 반영). `lab-plan edit` 로 두 항목에 config 를 붙였다.
+- 기동 요청: manager 수신함 `20261222-172343-launch_request-20f0b9fc` + "MMSAM | monitoring" 에 SendMessage. 순서 = amphibious-demo 에서 (가) → (나). 예상(monitoring 추정): (가) 20:30 무렵 시작 → 12-23 02 ~ 04시 끝, (나) → 12-23 08 ~ 13시 끝. 평가 묶음에 마지막 epoch 체크포인트의 공식 val 1536(보조)을 넣었다.
+
