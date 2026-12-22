@@ -450,7 +450,11 @@ class ReliaDINO(nn.Module):
                  range_bias_init_lambda: float = 0.0,
                  range_bias_init_sigma: float = 1.0,
                  range_bias_per_head: bool = True,
-                 range_bias_eps: float = 1e-3):
+                 range_bias_eps: float = 1e-3,
+                 # [DRN-261222-02] 희소 센서 입력 진단 — 전용 희소 인코더 + 토큰 주입
+                 # (default None → 아래 블록이 모듈/RNG 를 전혀 건드리지 않아 forward·
+                 # state_dict 가 baseline 과 byte-동일). sparse_inject.py 참조.
+                 sparse_inject: Optional[dict] = None):
         super().__init__()
         self.modalities = list(modalities)
         self.num_modalities = len(self.modalities)
@@ -1342,6 +1346,50 @@ class ReliaDINO(nn.Module):
             self._sga_on = True
             self._sga_placement = _place
             self._sga_uses_stem = (_guide != 'self')
+
+        # ── [DRN-261222-02] 희소 센서 토큰 주입기 (default OFF) ────────────────
+        # None(키 없음·ENABLE false)이면 이 블록이 모듈·RNG 를 전혀 건드리지 않아
+        # forward·state_dict 가 baseline 과 byte-동일. **가장 마지막에 생성**(SGA 뒤
+        # 규약 — off 경로 init RNG 스트림 불변).
+        self._sparse_inject_on = False
+        if sparse_inject is not None:
+            from .sparse_inject import SparseSensorInjector
+            _si_modals = list(sparse_inject.get('MODALS', []))
+            _si_idx = []
+            for _nm in _si_modals:
+                if _nm not in self.modalities:
+                    raise ValueError(
+                        f"[SPARSE-INJECT] MODALS 의 '{_nm}' 가 DATASET.MODALS"
+                        f"({self.modalities})에 없다.")
+                _si_idx.append(self.modalities.index(_nm))
+            _si_blocks = list(sparse_inject.get('BLOCKS', [6, 12, 18]))
+            _tap = list(self.encoder.tap_layers)   # 0-indexed 블록 인덱스(오름차순)
+            if not _tap:
+                raise ValueError(
+                    "[SPARSE-INJECT] 탭이 없는 모델이다 — MODEL.TAPS.ENABLE=true 와 "
+                    "주입 블록을 포함한 LAYERS 가 필요하다.")
+            _si_slots = []
+            for _b in _si_blocks:
+                _zero = int(_b) - 1            # 1-indexed → 0-indexed
+                if _zero not in _tap:
+                    raise ValueError(
+                        f"[SPARSE-INJECT] BLOCKS 의 블록 {_b} 가 탭 목록에 없다 "
+                        f"(탭 1-indexed = {[i + 1 for i in _tap]}). 탭 블록 중에서 고를 것.")
+                _si_slots.append(_tap.index(_zero))
+            _si_slots = sorted(set(_si_slots))
+            _si_hidden = int(sparse_inject.get('HIDDEN', 32))
+            _si_enc_dim = int(sparse_inject.get('ENC_DIM', 256))
+            _si_module = SparseSensorInjector(
+                embed_dim=dim, modal_indices=_si_idx, slots=_si_slots,
+                hidden=_si_hidden, enc_dim=_si_enc_dim)
+            self.encoder.set_sparse_inject(_si_module, _si_slots)
+            self._sparse_inject_on = True
+            _rank0_si = (not torch.distributed.is_initialized()
+                         or torch.distributed.get_rank() == 0)
+            if _rank0_si:
+                print(f"[SPARSE-INJECT] modals={_si_modals} blocks={_si_blocks} "
+                      f"slots={_si_slots} hidden={_si_hidden} enc_dim={_si_enc_dim} "
+                      f"params={_si_module.num_params():,}", flush=True)
 
         # [E-LORA] 학습가능 파라미터 수 보고(plan.md "파라미터 수 보고"). LoRA 항은
         # qkv 래퍼 안의 어댑터 텐서(.base 제외)만 센다. rank0 에서 한 줄만 출력한다.
@@ -2806,6 +2854,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
     c3a = mc.get('C3_ADAPTIVE', {}) or {}              # [P52] C3 λ_c 컨트롤러
     uba = mc.get('UNIBAL_ADAPTIVE', {}) or {}          # [P52] UniBal λ_u,m 컨트롤러
     mdrop = mc.get('MODAL_DROPOUT', {}) or {}
+    sinj = mc.get('SPARSE_INJECT', {}) or {}           # [DRN-261222-02] 희소 센서 주입
     modals = cfg['DATASET']['MODALS']
     if (bool(mdrop.get('ENABLE', False))
             and str(((mc.get('SGA', {}) or {}).get('REL_HEAD', 'none'))).lower() != 'none'
@@ -3100,4 +3149,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         range_bias_init_sigma=rbias.get('INIT_SIGMA', 1.0),
         range_bias_per_head=rbias.get('PER_HEAD', True),
         range_bias_eps=rbias.get('EPS', 1e-3),
+        # [DRN-261222-02] 희소 센서 주입 (기본 OFF → ENABLE 참일 때만 dict 전달,
+        # 아니면 None → 모듈 미생성·byte-동일)
+        sparse_inject=(sinj if sinj.get('ENABLE', False) else None),
     )

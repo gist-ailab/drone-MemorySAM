@@ -882,25 +882,50 @@ class ResizePad:
         return img, mask 
 
 
+def _resize_sparse_normalized(v: Tensor, size) -> Tensor:
+    """[DRN-261222-02] 희소(유효 화소 6~23%) 센서 지도를 유효 점 질량 보존 축소한다.
+
+    기본 bilinear(antialias)는 점 값을 주변 빈 화소와 면적 평균해 LiDAR 거리 값을
+    실제의 0.26배 정도로 희석한다. 여기서는 유효 마스크로 가중해, 유효 점의 값만
+    면적 평균(num/den)하고 빈 영역은 0으로 둔다. 난수는 쓰지 않는다(RNG 불변).
+
+    v: (C, H, W). size: (nH, nW).
+    """
+    if not torch.is_floating_point(v):
+        v = v.float()
+    valid = (v.abs().amax(dim=0, keepdim=True) > 0).to(v.dtype)
+    num = TF.resize(v * valid, size, TF.InterpolationMode.BILINEAR)
+    den = TF.resize(valid, size, TF.InterpolationMode.BILINEAR)
+    return torch.where(den > 1e-6, num / den.clamp_min(1e-6), torch.zeros_like(num))
+
+
 class Resize:
-    def __init__(self, size: Union[int, Tuple[int], List[int]]) -> None:
+    def __init__(self, size: Union[int, Tuple[int], List[int]], sparse_keys=None,
+                 sparse_mode: str = 'none') -> None:
         """Resize the input image to the given size.
         Args:
-            size: Desired output size. 
-                If size is a sequence, the output size will be matched to this. 
+            size: Desired output size.
+                If size is a sequence, the output size will be matched to this.
                 If size is an int, the smaller edge of the image will be matched to this number maintaining the aspect ratio.
+            sparse_keys: [DRN-261222-02] 희소 센서 키 집합. sparse_mode == 'normalized'
+                일 때만 이 키들을 유효 화소 정규화 축소한다. None 이면 빈 집합(기존 동작).
+            sparse_mode: 'none'(기존) | 'normalized'.
         """
         self.size = size
+        self.sparse_keys = frozenset(sparse_keys) if sparse_keys else frozenset()
+        self.sparse_mode = sparse_mode
 
     def __call__(self, sample:list) -> list:
         H, W = sample['img'].shape[1:]
 
-        # scale the image 
+        # scale the image
         scale_factor = self.size[0] / min(H, W)
         nH, nW = round(H*scale_factor), round(W*scale_factor)
         for k, v in sample.items():
-            if k == 'mask':                
+            if k == 'mask':
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.NEAREST)
+            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
+                sample[k] = _resize_sparse_normalized(v, (nH, nW))
             else:
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.BILINEAR)
         # img = TF.resize(img, (nH, nW), TF.InterpolationMode.BILINEAR)
@@ -908,10 +933,12 @@ class Resize:
 
         # make the image divisible by stride
         alignH, alignW = int(math.ceil(nH / 32)) * 32, int(math.ceil(nW / 32)) * 32
-        
+
         for k, v in sample.items():
-            if k == 'mask':                
+            if k == 'mask':
                 sample[k] = TF.resize(v, (alignH, alignW), TF.InterpolationMode.NEAREST)
+            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
+                sample[k] = _resize_sparse_normalized(v, (alignH, alignW))
             else:
                 sample[k] = TF.resize(v, (alignH, alignW), TF.InterpolationMode.BILINEAR)
         # img = TF.resize(img, (alignH, alignW), TF.InterpolationMode.BILINEAR)
@@ -920,12 +947,16 @@ class Resize:
 
 
 class RandomResizedCrop:
-    def __init__(self, size: Union[int, Tuple[int], List[int]], scale: Tuple[float, float] = (0.5, 2.0), seg_fill: int = 0) -> None:
+    def __init__(self, size: Union[int, Tuple[int], List[int]], scale: Tuple[float, float] = (0.5, 2.0),
+                 seg_fill: int = 0, sparse_keys=None, sparse_mode: str = 'none') -> None:
         """Resize the input image to the given size.
         """
         self.size = size
         self.scale = scale
         self.seg_fill = seg_fill
+        # [DRN-261222-02] 희소 센서 키·모드 (Resize 와 같은 규약). 기본 = 빈 집합·none.
+        self.sparse_keys = frozenset(sparse_keys) if sparse_keys else frozenset()
+        self.sparse_mode = sparse_mode
 
     def __call__(self, sample: list) -> list:
         # img, mask = sample['img'], sample['mask']
@@ -936,13 +967,15 @@ class RandomResizedCrop:
         ratio = random.random() * (self.scale[1] - self.scale[0]) + self.scale[0]
         # ratio = random.uniform(min(self.scale), max(self.scale))
         scale = int(tH*ratio), int(tW*4*ratio)
-        # scale the image 
+        # scale the image
         scale_factor = min(max(scale)/max(H, W), min(scale)/min(H, W))
         nH, nW = int(H * scale_factor + 0.5), int(W * scale_factor + 0.5)
         # nH, nW = int(math.ceil(nH / 32)) * 32, int(math.ceil(nW / 32)) * 32
         for k, v in sample.items():
-            if k == 'mask':                
+            if k == 'mask':
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.NEAREST)
+            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
+                sample[k] = _resize_sparse_normalized(v, (nH, nW))
             else:
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.BILINEAR)
 
@@ -1003,6 +1036,32 @@ def _get_night_aug_config(dataset_cfg: Optional[dict]) -> dict:
     if not dataset_cfg or dataset_cfg.get('NAME') != 'MULTIAQUA':
         return {}
     return dataset_cfg.get('NIGHT_AUG', {})
+
+
+def _sparse_resample_cfg(dataset_cfg: Optional[dict]):
+    """[DRN-261222-02] DATASET.SPARSE_RESAMPLE / SPARSE_KEYS 를 읽는다.
+
+    기본 = ('none', {'lidar','event','radar'}) → mode 'none' 이면 축소 분기가 돌지
+    않아 기존 config byte-동일. 'none'·'normalized' 외의 모드, SPARSE_KEYS 에 'img'·
+    'mask' 가 있으면 ValueError."""
+    default_keys = ('lidar', 'event', 'radar')
+    if not dataset_cfg:
+        return 'none', frozenset(default_keys)
+    mode = str(dataset_cfg.get('SPARSE_RESAMPLE', 'none')).lower()
+    if mode not in ('none', 'normalized'):
+        raise ValueError(
+            f"DATASET.SPARSE_RESAMPLE 는 'none' 또는 'normalized' 여야 한다 "
+            f"(got {dataset_cfg.get('SPARSE_RESAMPLE')!r}).")
+    keys = dataset_cfg.get('SPARSE_KEYS', list(default_keys))
+    keys = [str(k) for k in keys]
+    if 'img' in keys or 'mask' in keys:
+        raise ValueError(
+            "DATASET.SPARSE_KEYS 에 'img' 나 'mask' 를 넣을 수 없다 "
+            f"(got {keys!r}).")
+    if mode != 'none':
+        # 기동 확인용 한 줄(기본 'none' 이면 출력 없음 → 기존 로그 불변).
+        print(f"[SPARSE-RESAMPLE] mode={mode} keys={sorted(keys)}", flush=True)
+    return mode, frozenset(keys)
 
 
 def get_train_augmentation(
@@ -1100,8 +1159,10 @@ def get_train_augmentation(
     _scale = (0.5, 2.0) if _sr is None else (float(_sr[0]), float(_sr[1]))
     if not (0.0 < _scale[0] <= _scale[1]):
         raise ValueError(f"DATASET.TRAIN_SCALE_RANGE 는 0 < lo <= hi 여야 한다 (got {_sr!r})")
+    _sp_mode, _sp_keys = _sparse_resample_cfg(dataset_cfg)   # [DRN-261222-02]
     transforms.extend([
-        RandomResizedCrop(size, scale=_scale, seg_fill=seg_fill),   # 기본 = DGFusion multi-scale 0.5-2.0 + crop
+        RandomResizedCrop(size, scale=_scale, seg_fill=seg_fill,
+                          sparse_keys=_sp_keys, sparse_mode=_sp_mode),   # 기본 = DGFusion multi-scale 0.5-2.0 + crop
         Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225), thermal_mean=tm, thermal_std=ts,
                   norm_all_modals=_norm_all_modals(dataset_cfg))
     ])
@@ -1117,8 +1178,9 @@ def get_val_augmentation(
     transforms = []
     if _use_multiaqua_resize_pad(dataset_cfg):
         transforms.append(ResizeWidthPadToSquare(t_size, seg_fill=dataset_cfg.get('IGNORE_LABEL', 255) if dataset_cfg else 255))
+    _sp_mode, _sp_keys = _sparse_resample_cfg(dataset_cfg)   # [DRN-261222-02]
     transforms.extend([
-        Resize(size),
+        Resize(size, sparse_keys=_sp_keys, sparse_mode=_sp_mode),
         Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225), thermal_mean=tm, thermal_std=ts,
                   norm_all_modals=_norm_all_modals(dataset_cfg))
     ])
