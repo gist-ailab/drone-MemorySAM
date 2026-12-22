@@ -306,12 +306,26 @@ def sync_selected(names=None):
 def gpu_rows(alias):
     fake = os.getenv("LABQ_NVSMI")
     output = Path(fake).read_text() if fake else ssh(alias, "nvidia-smi --query-gpu=index,uuid,memory.used,utilization.gpu --format=csv,noheader,nounits", timeout=30).stdout
+    # [user 규칙 2026-12-23 "다른사람이 점유중인 지피유에는 덮어씌우지않는걸 규칙으로"] 우리 holder 가 아닌
+    # compute 프로세스가 하나라도 있으면(크기·소유자 무관) 그 GPU 는 점유로 본다. util 이 [N/A] 등 숫자가 아니면 행을 버려 빈 GPU 후보에서 뺀다.
+    fake_apps = os.getenv("LABQ_NVSMI_APPS")
+    if fake:
+        apps = Path(fake_apps).read_text() if fake_apps else ""
+    else:
+        apps = ssh(alias, "nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader", timeout=30, check=False).stdout
+    ours = {str(s["pid"]) for s in slots() if s["server"] == alias}
+    busy = set()
+    for line in apps.splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) >= 2 and parts[1] not in ours:
+            busy.add(parts[0])
     rows = []
     for line in output.splitlines():
         parts = [x.strip() for x in line.split(",")]
         if len(parts) >= 4:
             try:
-                rows.append({"index": parts[0], "uuid": parts[1], "used": int(parts[2]), "util": int(parts[3])})
+                rows.append({"index": parts[0], "uuid": parts[1], "used": int(parts[2]), "util": int(parts[3]),
+                             "foreign": parts[1] in busy})
             except ValueError:
                 pass
     return rows
@@ -335,7 +349,7 @@ def scan_free_gpus(candidates):
             result = {}
             for alias, future in futures.items():
                 try:
-                    result[alias] = {str(g) for g, row in future.result() if row["used"] <= 2000 and row["util"] <= 10}
+                    result[alias] = {str(g) for g, row in future.result() if row["used"] <= 2000 and row["util"] <= 10 and not row.get("foreign")}
                 except Exception as e:
                     log(f"GPU scan failed {alias}: {e}")
                     result[alias] = set()
@@ -389,6 +403,10 @@ def hold_gpu(alias, gpu, spec, gb=None, label="labq", already_free=False, lease_
         raise ValueError("GPU outside allowlist")
     if any(x["server"] == alias and str(x["gpu"]) == str(gpu) for x in slots()):
         raise ValueError("holder already recorded")
+    if NO_GIT is False or os.getenv("LABQ_NVSMI"):
+        row = next((r for g, r in allowed_rows(alias, spec) if str(g) == str(gpu)), None)
+        if row is None or row.get("foreign"):
+            raise RuntimeError(f"pre-hold recheck: {alias} GPU {gpu} 는 다른 사용자가 점유 중이거나 조회 불가")
     if not already_free and str(gpu) not in {str(x) for x in free_gpus(alias, spec)}:
         raise RuntimeError("GPU is not free twice 180 seconds apart")
     if not write_lease(alias, gpu, name=label, kind="hold"):
@@ -570,6 +588,10 @@ def commit_derived(path, content, job_id):
 
 
 def launch(path, job, alias, gpu, spec):
+    # [user 규칙 2026-12-23] 실행 직전 원격 재확인: 남의 compute 프로세스가 생겼으면 투입하지 않는다.
+    row = next((r for g, r in allowed_rows(alias, spec) if str(g) == str(gpu)), None)
+    if row is None or row.get("foreign"):
+        raise RuntimeError(f"pre-launch recheck: {alias} GPU {gpu} 는 다른 사용자가 점유 중이거나 조회 불가")
     cfg_text = source_cfg(job["cfg"])
     derived, save_dir = derive(cfg_text, alias, spec["dset"][job["dataset"]])
     dcfg = derived_name(job["cfg"], alias)
