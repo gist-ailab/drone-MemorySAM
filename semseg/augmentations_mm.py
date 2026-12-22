@@ -908,8 +908,17 @@ class RandomShortSideResizeCrop:
             else:
                 resized = TF.resize(v, (nh, nw), TF.InterpolationMode.BILINEAR)
             sample[k] = TF.pad(resized, padding, fill=self.seg_fill if k == 'mask' else 0)
-        y1 = random.randint(0, h2 - ch)
-        x1 = random.randint(0, w2 - cw)
+        # [DRN-261222-03 NaN 수정 2026-12-22] 유효 라벨(≠seg_fill)이 16 화소 미만인 조각은
+        # OhemCrossEntropy 가 빈 텐서 평균(NaN)을 내고, bf16(GradScaler 꺼짐)에서 그대로
+        # 가중치가 NaN 이 된다(amphibious (가) epoch 1 step 885 실측, 무작위 400 조각 중 1개가 유효 0).
+        # mmseg RandomCrop(cat_max_ratio) 처럼 위치만 최대 10번 다시 뽑는다. 첫 위치가 충분하면
+        # 추가 난수를 쓰지 않으므로 정상 조각의 RNG 순서는 바뀌지 않는다.
+        mask = sample.get('mask')
+        for _ in range(10):
+            y1 = random.randint(0, h2 - ch)
+            x1 = random.randint(0, w2 - cw)
+            if mask is None or int((mask[:, y1:y1 + ch, x1:x1 + cw] != self.seg_fill).sum()) >= 16:
+                break
         for k, v in sample.items():
             sample[k] = v[:, y1:y1 + ch, x1:x1 + cw]
         return sample
