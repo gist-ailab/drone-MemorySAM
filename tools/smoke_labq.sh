@@ -53,6 +53,7 @@ printf '0, GPU-fake-0, 0, 0\n1, GPU-outside-list, 0, 0\n' > "$tmp/smi"
 export LABQ_REPO="$tmp/repo" LABQ_STATE="$tmp/state" LABQ_SERVERS="$tmp/servers.yaml"
 export LABQ_LEASE_DIR="$tmp/leases" LABQ_LEASE_LOCK="$tmp/lease.lock"
 export LABQ_SSH="$tmp/fake_ssh" LABQ_NVSMI="$tmp/smi" LABQ_NO_GIT=1
+printf '#!/bin/sh\necho '"'"'{"enabled": true, "wanted": true, "hosts": []}'"'"'\n' > "$tmp/secure"; chmod +x "$tmp/secure"; export LABQ_SECURE_CMD="$tmp/secure"   # GPU 확보 버튼(lab-queue SPEC §20) 가짜: 켜짐·대기 있음
 export LABQ_FAKE_LAUNCH=1 LABQ_TEST_OBSERVE_INTERVAL=0 LABQ_NOTIFY_CMD="$tmp/notify"
 export LABQ_NOTIFY_LOG="$tmp/notifications" LABQ_KEEP_IDLE=0
 labq() { python3 "$repo_root/scripts/labq/labq.py" "$@"; }

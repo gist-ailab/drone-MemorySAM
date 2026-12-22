@@ -660,6 +660,38 @@ def launch(path, job, alias, gpu, spec):
     notify("labq 작업 시작", f"{job['id']} {alias} GPU {gpu}", f"launched:{job['id']}")
 
 
+def secure_policy():
+    """[lab-queue SPEC §20, user 2026-12-23 'GPU확보 버튼'] 더미 점유 허용 여부.
+
+    반환 (mode, hosts): 'error' = 조회 실패(새로 잡지 않고 기존 유지), 'off' = 버튼 꺼짐(전부 놓음),
+    'idle' = 켜졌지만 labq 큐도 lab-queue 대기도 없음(전부 놓음), 'want' = 잡아도 됨(hosts 우선).
+    """
+    cmd = shlex.split(os.getenv("LABQ_SECURE_CMD", "lab-queue secure status"))
+    try:
+        if not cmd or not shutil.which(cmd[0]):
+            return "error", []
+        r = run(cmd, check=False, timeout=30)
+        if r.returncode:
+            return "error", []
+        st = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        return "error", []
+    if not st.get("enabled"):
+        return "off", []
+    if jobs("queue") or st.get("wanted"):
+        return "want", [str(h) for h in (st.get("hosts") or [])]
+    return "idle", []
+
+
+def release_all_holders(reason):
+    for item in clean_slots():
+        try:
+            release_gpu(item["server"], item["gpu"])
+            log(f"hold 해제({reason}) {item['server']} GPU {item['gpu']}")
+        except Exception as e:
+            log(f"hold 해제 실패({reason}) {item['server']} GPU {item['gpu']}: {e}")
+
+
 def refresh_running(reg, dispatch=True):
     for path, job in jobs("running"):
         alias = job["server"]
@@ -675,7 +707,7 @@ def refresh_running(reg, dispatch=True):
             path.unlink()
             log(f"finished {job['id']} rc={rc} md5={md5}")
             notify("labq 작업 완료" if rc == 0 else "labq 작업 실패", f"{job['id']} rc={rc} top1 md5={md5 or '-'}", f"finish:{job['id']}")
-            if dispatch and job.get("keep_hold", True) and (jobs("queue") or os.getenv("LABQ_KEEP_IDLE", "1") == "1"):
+            if dispatch and job.get("keep_hold", True) and os.getenv("LABQ_KEEP_IDLE", "1") == "1" and secure_policy()[0] == "want":
                 try:
                     hold_gpu(alias, job["gpu"], spec, already_free=True, label="labq-after-" + job["id"])
                 except Exception as e:
@@ -760,9 +792,18 @@ def tick(args):
             print(f"WARNING launch {job['id']}: {e}", file=sys.stderr)
     if os.getenv("LABQ_KEEP_IDLE", "1") != "1" and not args.keep_idle:
         return
+    mode, hosts = secure_policy()
+    if mode in ("off", "idle"):
+        release_all_holders("GPU 확보 버튼 꺼짐" if mode == "off" else "대기 실험 없음")
+        return
+    if mode == "error":
+        log("secure status 조회 실패 — 새 점유 없음, 기존 점유 유지")
+        return
     cap = int(os.getenv("LABQ_MAX_IDLE_HOLD", "2"))
     live = clean_slots()
-    for alias, spec in reg.items():
+    ordered = [h for h in hosts if h in reg] + [h for h in reg if h not in hosts]
+    for alias in ordered:
+        spec = reg[alias]
         if len(live) >= cap:
             break
         if any(x["server"] == alias for x in live):
@@ -782,7 +823,7 @@ def tick(args):
         minutes = float(os.getenv("LABQ_IDLE_RENOTIFY_MIN", "60"))
         for item in live:
             if (item["server"], str(item["gpu"])) not in occupied:
-                body = f"{item['server']} GPU {item['gpu']} {item['gb']:g}GB, 큐 비어 있음"
+                body = f"{item['server']} GPU {item['gpu']} {item['gb']:g}GB, labq 큐 비어 있음(lab-queue 대기 작업용 확보)"
                 notify("GPU 확보 — 배치할 실험 필요", body,
                        f"idle:{item['server']}:{item['gpu']}:{item['pid']}", minutes)
 
