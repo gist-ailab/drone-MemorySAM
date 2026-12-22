@@ -34,3 +34,9 @@
   - DINOv3 ViT-L 사전 학습 가중치로 LiDAR 단독 모델을 만들어 실제 학습 표본 하나로 학습 모드 forward · backward(CPU, 768): L0 학습 파라미터 52,142,312, 손실 유한(CE 4.185, aux = aux_ce · vicreg · m2f_loss). L2 는 `[SPARSE-INJECT] modals=['lidar'] blocks=[6, 12, 18] slots=[0, 1, 2] hidden=32 enc_dim=256 params=1,200,800`, 학습 파라미터 53,343,112, 손실 유한, gamma 세 개에 grad(11.07 · 4.55 · 1.48), proj grad 0(gamma 가 0 에서 시작하므로 정상).
 - 확인하지 못한 것: GPU · bfloat16 학습, 학습 스크립트 전체 경로(옵티마이저에 주입기 파라미터가 들어가는지는 학습 파라미터 수로만 확인), DDP.
 
+## 2026-12-22 16시 등록 갱신과 기동 요청
+
+- 코드 · config 는 develop 9bdfe9a(허브 반영). `lab-plan edit` 로 configs 6개를 붙이고 `lab-plan status ... queued`(사유 = 위 user 직접 동의).
+- 기동 요청: manager 수신함 `20261222-160433-launch_request-748cb1d6`(전문: 기동 확인 기준 · 평가 묶음 · 결과 보낼 곳) + "MMSAM | monitoring" 세션에 SendMessage. 순서 = L0 · L1 먼저, L2 다음. drone-demo 의 지금 순서(팔 A test 예측 → DRN-261221-03 → DELIVER 공개 벤치 키트)는 그대로 두고, 배치 판단은 monitoring.
+- llm-route 작업 사본(`~/.local/state/llm-route/worktrees/port-matchteacher-muses-mcubes-20261222-154243-34d7279c`)은 남아 있다. `llm-route clean` 이 작업 기록 파일이 없어 `FileNotFoundError` 로 실패했다(RuntimeError 로 끝나 기록이 쓰이지 않은 것으로 보인다). 그 안의 변경은 9bdfe9a 에 모두 반영됐다.
+
