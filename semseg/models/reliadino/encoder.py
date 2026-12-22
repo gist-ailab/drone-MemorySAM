@@ -616,6 +616,13 @@ class FrozenViTEncoder(nn.Module):
         self._sga_guidance = None
         self._sga_modality = 0        # forward 가 센서 인덱스를 심는다(hook 이 읽음)
         self._cur_hw = None           # forward 가 토큰 격자 (h,w) 를 심는다
+        # [DRN-261222-02] 희소 센서 토큰 주입기(기본 None → 아래 경로가 지금과 완전히
+        # 같다). model.set_sparse_inject 가 붙이고, forward 가 센서별 토큰(self._sparse_tok)
+        # 을 심어 _tap_hook 이 지정 슬롯의 패치 토큰에 0 초기화 잔차로 더한다.
+        self.sparse_inject = None
+        self._sparse_slots = frozenset()   # 주입할 탭 슬롯 인덱스 집합
+        self._sparse_tok = None            # forward 가 심는 현재 센서의 희소 토큰
+        self._sparse_skip = False          # 분석 토글(module_ablation sparse_inject_off)
         n = len(self.backbone.blocks)
         if tap_layers:
             # [E1] 1-indexed 블록 번호를 resolve_taps 규약으로 해석: [1, n] clamp
@@ -637,16 +644,27 @@ class FrozenViTEncoder(nn.Module):
     def _tap_hook(self, slot: int):
         def hook(_module, _inp, out):
             t = out[0] if isinstance(out, tuple) else out
+            changed = False
             if (self.sga is not None and self._sga_placement == 'inblock'
                     and self._sga_modality not in self._sga_skip_modal
                     and slot not in self._sga_skip_point):
                 # [SGA] inblock: 블록 출력의 패치 토큰에 어댑터 잔차를 더해 **반환값으로**
-                # 블록 출력을 바꾼다(다음 블록이 고친 특징을 본다). _tap_buf 에는 고친
-                # 출력을 담는다. prefix(cls/register) 토큰은 건드리지 않는다.
-                t = self._sga_apply_map(t, slot)
-                self._tap_buf[slot] = t
-                return (t,) + tuple(out[1:]) if isinstance(out, tuple) else t
+                # 블록 출력을 바꾼다(다음 블록이 고친 특징을 본다). prefix(cls/register)
+                # 토큰은 건드리지 않는다.
+                t = self._apply_patch_map(
+                    t, lambda X: self.sga.apply(
+                        X, self._sga_modality, slot, self._sga_guidance))
+                changed = True
+            if self._sparse_tok is not None and slot in self._sparse_slots:
+                # [DRN-261222-02] 희소 센서 토큰 주입: 같은 레이아웃 처리로 패치 토큰에만
+                # 0 초기화 잔차를 더한다(SGA 와 독립 — 둘 다 켜지면 SGA 뒤에 얹힌다).
+                t = self._apply_patch_map(
+                    t, lambda X: self.sparse_inject.inject(
+                        X, self._sga_modality, slot, self._sparse_tok))
+                changed = True
             self._tap_buf[slot] = t
+            if changed:
+                return (t,) + tuple(out[1:]) if isinstance(out, tuple) else t
         return hook
 
     def set_sga(self, module, placement: str = 'inblock') -> None:
@@ -654,6 +672,13 @@ class FrozenViTEncoder(nn.Module):
         (state_dict 키 encoder.sga.*). placement 는 inblock|taps."""
         self.sga = module
         self._sga_placement = str(placement).lower()
+
+    def set_sparse_inject(self, module, slots) -> None:
+        """[DRN-261222-02] 희소 센서 주입기를 붙인다(모델이 호출). module 은 이 인코더의
+        서브모듈로 등록된다(state_dict 키 encoder.sparse_inject.*). slots 는 주입할 탭
+        슬롯 인덱스들."""
+        self.sparse_inject = module
+        self._sparse_slots = frozenset(int(s) for s in slots)
 
     def set_sga_guidance(self, guidance) -> None:
         """[SGA] 센서 루프 전후로 stem 안내(dict)를 심거나 해제(None)한다. 새 안내를 심을
@@ -663,21 +688,27 @@ class FrozenViTEncoder(nn.Module):
         if self.sga is not None and guidance is not None:
             self.sga._reset_stash()
 
-    def _sga_apply_map(self, t: torch.Tensor, slot: int) -> torch.Tensor:
-        """[SGA] 블록 출력 t((B,N,C) 또는 (B,h,w,C))의 패치 토큰에 어댑터를 적용하고 같은
-        레이아웃으로 되돌린다. _tap_hook·_to_map 이 다루는 두 레이아웃만 다룬다."""
+    def _apply_patch_map(self, t: torch.Tensor, fn) -> torch.Tensor:
+        """블록 출력 t((B,N,C) 또는 (B,h,w,C))의 패치 토큰을 (B,C,h,w) 맵으로 바꿔 fn 에
+        넘기고(prefix(cls/reg) 토큰은 그대로 둔다) 같은 레이아웃으로 되돌린다. SGA·희소
+        주입이 공유하는 레이아웃 처리. _tap_hook·_to_map 이 다루는 두 레이아웃만 다룬다."""
         if t.dim() == 4:                                  # NHWC 맵(dynamic_img_size)
             X = t.permute(0, 3, 1, 2).contiguous()
-            X = self.sga.apply(X, self._sga_modality, slot, self._sga_guidance)
+            X = fn(X)
             return X.permute(0, 2, 3, 1).contiguous()
         h, w = self._cur_hw
         n_pref = t.shape[1] - h * w                       # prefix(cls/reg) 토큰 수
         pref, patch = t[:, :n_pref], t[:, n_pref:]
         B, _, C = patch.shape
         X = patch.transpose(1, 2).reshape(B, C, h, w)
-        X = self.sga.apply(X, self._sga_modality, slot, self._sga_guidance)
+        X = fn(X)
         patch = X.flatten(2).transpose(1, 2)
         return torch.cat([pref, patch], dim=1) if n_pref > 0 else patch
+
+    def _sga_apply_map(self, t: torch.Tensor, slot: int) -> torch.Tensor:
+        """[SGA] 블록 출력의 패치 토큰에 어댑터를 적용한다(_apply_patch_map 경유)."""
+        return self._apply_patch_map(
+            t, lambda X: self.sga.apply(X, self._sga_modality, slot, self._sga_guidance))
 
     def rebind_tap_hooks(self) -> None:
         """deepcopy 로 만든 사본에서 호출한다(EMA 교사 등).
@@ -776,6 +807,12 @@ class FrozenViTEncoder(nn.Module):
             print("[FrozenViTEncoder] 🔴 GRADIENT_CHECKPOINT=true 거부 → off "
                   "(SGA: backward 재계산 시점에는 stem 안내가 해제돼 있다)")
             enable = False
+        if enable and getattr(self, 'sparse_inject', None) is not None:
+            # [DRN-261222-02] 같은 부류: hook 이 읽는 _sparse_tok 은 forward_features 동안만
+            # 유효하다(센서 하나 모델이면 위 ISSUE-027 가드에도 걸리지 않는다).
+            print("[FrozenViTEncoder] 🔴 GRADIENT_CHECKPOINT=true 거부 → off "
+                  "(SPARSE-INJECT: backward 재계산 시점에는 희소 토큰이 해제돼 있다)")
+            enable = False
         if hasattr(self.backbone, 'set_grad_checkpointing'):
             self.backbone.set_grad_checkpointing(enable)
 
@@ -793,7 +830,17 @@ class FrozenViTEncoder(nn.Module):
         self._cur_hw = (h, w)
         self.last_taps = None
         self._tap_buf.clear()
-        tokens = self.backbone.forward_features(x)
+        # [DRN-261222-02] 희소 센서 토큰을 forward_features **전에** 1회 인코딩해 심는다.
+        # _tap_hook 이 지정 슬롯에서 읽어 더하고, 모든 반환 경로 전에 None 으로 되돌린다.
+        if (self.sparse_inject is not None and not self._sparse_skip
+                and self.sparse_inject.applies_to(modality_idx)):
+            self._sparse_tok = self.sparse_inject.encode(x, modality_idx, (h, w))
+        else:
+            self._sparse_tok = None
+        try:
+            tokens = self.backbone.forward_features(x)
+        finally:
+            self._sparse_tok = None
         if self.tap_layers and self.collect_taps:
             self.last_taps = [self._to_map(self._tap_buf[j], h, w)
                               for j in range(len(self.tap_layers))]
@@ -857,6 +904,12 @@ class FrozenViTEncoder(nn.Module):
             raise RuntimeError(
                 "[SGA] 구조 안내 어댑터는 forward_coupled(CMLC)와 호환되지 않는다 — "
                 "순차 forward(encoder.forward) 경로만 지원한다.")
+        if self.sparse_inject is not None:
+            # [DRN-261222-02] 배치-모달 단일 forward 라 센서별 희소 토큰을 블록 hook 에
+            # 심을 수 없다(조용히 건너뛰지 않고 명시적으로 막는다).
+            raise NotImplementedError(
+                "[DRN-261222-02] 희소 센서 주입기는 forward_coupled(CMLC)와 호환되지 "
+                "않는다 — 순차 forward(encoder.forward) 경로만 지원한다.")
         if self.lora_mode == 'state_routed':
             # [P56-C] 단일 배치 forward 라 블록 hook 이 모달 순서로 발화하지 않아
             # α 를 모달별로 만들 수 없다(model.py 도 CMLC 조합을 거부한다).

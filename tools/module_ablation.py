@@ -281,6 +281,18 @@ def make_toggles(core, zero_idx=()):
         if _n_points > 1:
             # 마지막 지점을 뺀 나머지 전부를 끈다(마지막 지점만 남긴다).
             T['sga_off_mid'] = _make_skip_point(set(range(_n_points - 1)))
+    # [DRN-261222-02] 희소 센서 주입 off: 인코더가 희소 토큰을 블록에 더하지 않도록
+    # _sparse_skip 을 켠다. 주입기가 붙은 모델에만 등록한다(주입이 예측에 실제로
+    # 기여하는지 — 미배선·no-op 조기 검출).
+    if _enc is not None and getattr(_enc, 'sparse_inject', None) is not None:
+        def _sparse_inject_off():
+            saved = _enc._sparse_skip
+            _enc._sparse_skip = True
+
+            def restore():
+                _enc._sparse_skip = saved
+            return restore
+        T['sparse_inject_off'] = _sparse_inject_off
     return T
 
 

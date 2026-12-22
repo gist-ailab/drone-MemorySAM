@@ -6,7 +6,7 @@ moved: 2026-07-08
 
 # 이슈 및 해결 기록 (Issues & Fixes)
 
-> 최종 업데이트: 2026-12-17
+> 최종 업데이트: 2026-12-22
 > 코딩 세션은 이 파일을 읽고 동일한 실수를 반복하지 말 것
 
 ---
@@ -17,6 +17,7 @@ moved: 2026-07-08
 
 | ID | 상태 | 한 줄 |
 |----|------|-------|
+| **ISSUE-044** | 🔴 **OPEN (2026-12-22 발견, method 세션)** | **로컬 CPU 에서 MUSES ViT-L ReliaDINO 의 최종 예측이 전부 NaN(예측이 클래스 0 하나로 나옴)**: 평가 모드 · torch 2.3.1 · CPU 에서 m2f 머리(MaskQueryLiteHead)의 둘째 층, 곧 마스크를 처음 받는 `_TokenDecoderLayer`(`semseg/models/reliadino/classtoken.py`)의 `F.scaled_dot_product_attention(q, k, v, attn_mask=0/−inf 실수 마스크)` 출력에서 NaN 이 생긴다. 전부 가려진 행은 없었고(가드 정상), encoder · hires · fusion · fpn · 픽셀 head 출력은 유한하다. GPU 평가는 정상(공식 val 82.06). 오류 없이 지나가므로 **CPU 로 잰 최종 예측 기반 수치(화소 일치율 · mIoU)는 무효**이고, 융합 단계까지의 중간 값만 쓸 수 있다. 같은 원인으로 CPU 에서 m2f 손실의 Hungarian 매칭이 ValueError 를 낸 적이 있다(12-22 새벽). 재현: NAS `analysis_logs/muses_singlepass_s2_fusion_dyn_20261222/{dbg_nan.py, dbg_nan2.py, sp_cpu.yaml}` + 단일 패스 s2 val-best. 원인 미규명(TODO: CPU 의 SDPA 실수 마스크 경로 확인, 불리언 마스크로 바꿨을 때 GPU 결과가 바이트 단위로 같은지 확인한 뒤 수정). 그때까지 CPU 측정 스크립트는 최종 logits 에 `isfinite` 확인을 넣는다. |
 | **ISSUE-043** | 🔴 **OPEN (2026-12-17 발견, method 세션)** | **MUSES 결측 표를 모델마다 다른 평가 해상도로 재서 결측 이득이 부풀려졌다**: 평가 체인이 공식 val 이 높은 쪽 해상도(1024 · 1536)를 모델마다 골라 그 해상도로 결측 15조합을 쟀다. 전 센서 SGA 는 1024(66.39), 단일 패스와 다른 판은 1536 이라 "결측 15조합 +1.72 · RGB 없는 7조합 +4.28"로 읽혔고, 같은 해상도(1536)에서는 +0.33 · +1.29 였다. 같은 모델도 1024 로 재면 RGB 없는 7조합이 2 ~ 3 높다(성긴 센서만 남는 조합). **규칙 제안**: 결측 · 손상 표는 비교 대상과 같은 EVAL.IMAGE_SIZE 로만 비교하고, 해상도 선택은 센서가 모두 있을 때의 값에만 쓴다. 보고에는 표마다 평가 해상도를 적는다. 근거 `tasks/DRN-261216-01/analysis.md`. 미결: 단일 패스의 1024 값, 원고 · 덱의 MUSES 결측 수치 대조. **user 결정(2026-12-17, monitoring 세션 직접 "응 평가해상도 논문기준으로 고정해줘")**: 결측 · 손상 평가의 해상도를 논문 기준으로 고정한다 — MUSES 1536, DELIVER 1024(legal v2 와 같음). 공식 val 에서 1024 · 1536 을 고르는 단계는 test 제출 예측에만 쓰고, 결측 · 손상 표에는 쓰지 않는다. 보고하는 표마다 평가 해상도를 적는다. |
 | **ISSUE-042** | ✅ **CLOSED (2026-10-05)** | **tools/missing_modality_eval.py 의 gaussian_noise 가 GPU 텐서에서 크래시**: CPU generator(torch.Generator())로 GPU 텐서에 normal_ 을 호출해 `Expected a cuda device type for generator but found cpu`. NM 프로토콜의 Gaussian 케이스(--nm_gaussian)가 GPU 측정에서 항상 실패(10-04 P56-A·Q2 부분집합 체인에서 발견, S&P 는 sp_positions 가 CPU 생성 후 이동이라 정상). 기준선 도구(baseline_failure/baseline_noise.py)는 CPU 텐서로 불러 영향 없음. **수정**: sp_positions 와 같은 패턴(CPU 에서 생성 → .to(device)). 검증: CPU 입력은 수정 전과 바이트 동일, GPU 입력은 같은 시드 CPU 결과와 동일(torch.equal) → 기준선 Gaussian 측정값과 비교 가능. 하네스 가드 8파일 무변경 |
 | **ISSUE-041** | 🔴 **OPEN (2026-10-02 발견, dgfusion 세션)** | **기준선 재학습 (b) 의 열화 커리큘럼(severity 상한 0.3→0.6→1.0)이 작동하지 않고 학습 내내 상한 1.0 고정**: third_party/dgfusion_train_restore 의 degradation.py 가 모듈 전역 SHARED_STEP 으로 step 을 워커에 전달하는데, 다중 GPU(torch.multiprocessing.spawn) 경로에서는 spawn 워커가 전역을 못 받아 `SHARED_STEP 가 설정되지 않았다 — 상한 1.0 고정` 경고 후 curriculum[-1] 반환. 두 실제 로그(DGFusion (b) 09-20, CAFuser (b) 09-23)에 경고 8회(랭크 4×워커 2) = 전 워커. CPU 재현(fork 경로는 정상, spawn 경로에서 재현)으로 확정, 실제 severity 직접 측정값은 없음. **영향**: DGFusion (b)(val 61.74/test 54.77, EMM 45.52)와 CAFuser (b) 90k 는 "커리큘럼 재학습"이 아니라 **처음부터 최대 강도 열화(PER_MODAL_PROB 0.5, 상한 1.0) 재학습** 기준선. 강건 측정값 자체는 유효. 우리 Q2 는 해당 없음(10-02 확인: 열화가 메인 프로세스에서 일어나고 상한은 같은 프로세스 epoch 변수로 계산, Q2 시드821 로그 sev_max 0.3×10·0.6×10·1.0×20 에폭으로 스케줄 일치). **조치**: 문서 표현을 "열화 재학습(최대 강도)"로 정정(판정 대장·아티팩트 v13·DRN-260930-02 analysis), CAFuser (b) 재개는 CURRICULUM [1.0,1.0,1.0] 명시로 조건 일치(옵션 A), 파일 기반 step 공유 수정은 옵션 B 로 보류 |

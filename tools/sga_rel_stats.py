@@ -43,6 +43,11 @@ def main():
         # 신뢰도 stash 는 신뢰도가 forward 에 쓰일 때만 채워진다(EXCHANGE 또는 RES_GATE 가 reliability).
         print('신뢰도가 forward 에 쓰이지 않는 구성이다(EXCHANGE · RES_GATE 가 reliability 가 아님).', file=sys.stderr)
         return 2
+    params = {}
+    for name in ('rel_sharp', 'rel_self_bias', 'rel_gate_sharp', 'alpha'):
+        value = getattr(sga, name, None)
+        if value is not None:
+            params[name] = [round(float(v), 4) for v in value.detach().float().cpu().flatten().tolist()]
     tf = valmod.get_val_augmentation(cfg['EVAL']['IMAGE_SIZE'], dataset_cfg=ds)
     dataset, _ = valmod.create_dataset(ds, a.split, tf, a.split, macvi=False, eval_day=False)
     names = list(ds['MODALS'])
@@ -77,7 +82,11 @@ def main():
                     item['by_point'] = {}
                     for k in range(v.shape[1]):
                         vk = v[:, k]
+                        rk = rho[:, p, k]
                         point = {'mean': float(vk.mean()), 'pos_std': float(vk.flatten(-2).std(-1).mean())}
+                        point['logit_mean'] = float(rk.mean())
+                        point['frac_ge6'] = float((rk >= 6.0).float().mean())
+                        point['frac_le_neg6'] = float((rk <= -6.0).float().mean())
                         if half:
                             mid = vk.shape[-1]//2
                             point['masked_mean'] = float(vk[..., :mid].mean())
@@ -115,7 +124,8 @@ def main():
     out = {'cfg': a.cfg, 'ckpt': a.model_path,
            'ckpt_md5': hashlib.md5(Path(a.model_path).read_bytes()).hexdigest(),
            'split': a.split, 'n_images': len(picked), 'modals': names,
-           'apply_modals': [names[i] for i in apply_idx], 'stats': rows}
+           'apply_modals': [names[i] for i in apply_idx], 'stats': rows,
+           'params': params}
     path = Path(a.out)
     path.mkdir(parents=True, exist_ok=True)
     (path/'rel_stats.json').write_text(json.dumps(out, indent=2, ensure_ascii=False))
@@ -125,17 +135,20 @@ def main():
         for sensor, v in data['rel'].items():
             lines.append(f"| {cond} | {sensor} | {v['mean']:.4f} | {v['pos_std']:.4f} | {v.get('masked_mean', '')} | {v.get('visible_mean', '')} |")
         lines += ['', f'## {cond}: 지점별 신뢰도', '',
-                  '| 센서 | 지점 | 평균 σ(ρ) | 위치 표준편차 | 가린 쪽 | 보이는 쪽 |',
-                  '|---|---|---:|---:|---:|---:|']
+                  '| 센서 | 지점 | 평균 σ(ρ) | 위치 표준편차 | 가린 쪽 | 보이는 쪽 | 로짓 평균 | ρ ≥ 6 비율 | ρ ≤ −6 비율 |',
+                  '|---|---|---:|---:|---:|---:|---:|---:|---:|']
         for sensor, v in data['rel'].items():
             for k, point in v['by_point'].items():
-                lines.append(f"| {sensor} | {k} | {point['mean']:.4f} | {point['pos_std']:.4f} | {point.get('masked_mean', '')} | {point.get('visible_mean', '')} |")
+                lines.append(f"| {sensor} | {k} | {point['mean']:.4f} | {point['pos_std']:.4f} | {point.get('masked_mean', '')} | {point.get('visible_mean', '')} | {point['logit_mean']:.4f} | {point['frac_ge6']:.4f} | {point['frac_le_neg6']:.4f} |")
         for section in ('mix', 'gate'):
             if section in data:
                 lines += ['', f'## {cond}: {section}', '', '| 지점·센서 | ' + ' | '.join(next(iter(data[section].values())).keys()) + ' |',
                           '|---|' + '---:|'*len(next(iter(data[section].values())))]
                 for key, values in data[section].items():
                     lines.append('| ' + key + ' | ' + ' | '.join(str(v) for v in values.values()) + ' |')
+    lines += ['', '## 학습된 스칼라 (삽입 지점 순서)', '', '| 이름 | 값 |', '|---|---|']
+    for name, values in params.items():
+        lines.append(f"| {name} | {', '.join(str(v) for v in values)} |")
     (path/'rel_stats.md').write_text('\n'.join(lines) + '\n')
     print('REL_STATS_DONE')
     return 0

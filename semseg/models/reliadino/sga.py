@@ -148,7 +148,8 @@ class StructureGuidedAdapter(nn.Module):
                  guide_weights: bool = False, guide_contrast: bool = False,
                  exchange: str = 'none', res_gate: str = 'none',
                  rel_head: str = 'none', rel_detach: bool = True,
-                 rel_self_bias: float = 4.0, rel_sharp: float = 1.0):
+                 rel_self_bias: float = 4.0, rel_sharp: float = 1.0,
+                 rel_input: str = 'none'):
         super().__init__()
         self.num_modalities = int(num_modalities)
         self.embed_dim = int(embed_dim)          # C
@@ -162,6 +163,7 @@ class StructureGuidedAdapter(nn.Module):
         self.exchange = str(exchange).lower()
         self.res_gate = str(res_gate).lower()
         self.rel_head = str(rel_head).lower()
+        self.rel_input = str(rel_input).lower()
         self.rel_detach = bool(rel_detach)
         if self.exchange not in ('none', 'guided', 'reliability'):
             raise ValueError(f"[SGA] EXCHANGE 는 none|guided|reliability 이어야 한다 (got {exchange!r}).")
@@ -169,6 +171,10 @@ class StructureGuidedAdapter(nn.Module):
             raise ValueError(f"[SGA] RES_GATE 는 none|sensor_softmax|reliability 이어야 한다 (got {res_gate!r}).")
         if self.rel_head not in ('none', 'private'):
             raise ValueError(f"[SGA] REL_HEAD 는 none|private 이어야 한다 (got {rel_head!r}).")
+        if self.rel_input not in ('none', 'raw'):
+            raise ValueError(f"[SGA] REL_INPUT 는 none|raw 이어야 한다 (got {rel_input!r}).")
+        if self.rel_input == 'raw' and self.rel_head == 'none':
+            raise ValueError('[SGA] REL_INPUT=raw 는 REL_HEAD=private 를 요구한다.')
         if (self.exchange == 'reliability' or self.res_gate == 'reliability') and self.rel_head == 'none':
             raise ValueError('[SGA] 신뢰도 교환·게이트는 REL_HEAD=private 를 요구한다.')
         if self.guide not in ('side', 'self', 'side_private'):
@@ -316,6 +322,14 @@ class StructureGuidedAdapter(nn.Module):
             for s in self.apply_indices:
                 nn.init.zeros_(self.R[s][2].weight)
                 nn.init.constant_(self.R[s][2].bias, 2.0)
+            if self.rel_input == 'raw':
+                self.Rraw = nn.ModuleList(
+                    (nn.Sequential(nn.Conv2d(4, 16, 3, padding=1),
+                                   nn.GELU(), nn.Conv2d(16, 4, 1))
+                     if s in self.apply_indices else nn.ModuleList())
+                    for s in range(self.num_modalities))
+                for s in self.apply_indices:
+                    nn.init.zeros_(self.Rraw[s][2].bias)
         if self.exchange == 'reliability':
             self.rel_self_bias = nn.Parameter(torch.full((4,), float(rel_self_bias)))
             self.rel_sharp = nn.Parameter(torch.full((4,), float(rel_sharp)))
@@ -349,10 +363,22 @@ class StructureGuidedAdapter(nn.Module):
         if 'rel' in cache:
             return cache['rel']
         G = self._guide_side(guidance, target_hw).detach()
-        rho = torch.stack([
-            self.R[s](torch.cat([
-                G, self._structure_private(guidance, self.modal_indices.index(s), target_hw).detach()
-            ], dim=1)) for s in self.apply_indices], dim=1)
+        if self.rel_input == 'raw':
+            raw_cache = cache.setdefault('raw_stats', {})
+            rho_rows = []
+            for s in self.apply_indices:
+                if s not in raw_cache:
+                    raw = guidance['raw'][s]
+                    raw_cache[s] = self._raw_stats(raw, target_hw, guidance.get('patch', 16))
+                inp = torch.cat([G, self._structure_private(
+                    guidance, self.modal_indices.index(s), target_hw).detach()], dim=1)
+                rho_rows.append(self.R[s](inp) + self.Rraw[s](raw_cache[s].to(G.dtype)))
+            rho = torch.stack(rho_rows, dim=1)
+        else:
+            rho = torch.stack([
+                self.R[s](torch.cat([
+                    G, self._structure_private(guidance, self.modal_indices.index(s), target_hw).detach()
+                ], dim=1)) for s in self.apply_indices], dim=1)
         if not self.training and self._rel_mode == 'uniform':
             rho = torch.zeros_like(rho)
         elif not self.training and self._rel_mode == 'oracle':
@@ -364,6 +390,26 @@ class StructureGuidedAdapter(nn.Module):
         elif self.stash_guidance:
             self._last_rel = rho.detach().float()
         return rho
+
+    @staticmethod
+    def _raw_stats(x: torch.Tensor, target_hw, patch: int = 16) -> torch.Tensor:
+        """원 입력의 패치 통계와 표본 전체의 신호 유무를 요약한다."""
+        with torch.no_grad(), torch.autocast(device_type=x.device.type, enabled=False):
+            x = x.float()
+            pool = lambda v: F.avg_pool2d(v, kernel_size=patch, stride=patch)
+            occupancy = pool((x.abs().amax(dim=1, keepdim=True) > 1e-6).float())
+            mean = pool(x).mean(dim=1, keepdim=True)
+            mean_sq = pool(x.square()).mean(dim=1, keepdim=True)
+            std = (mean_sq - mean.square()).clamp_min(0).sqrt()
+            absmean = pool(x.abs()).mean(dim=1, keepdim=True)
+            std = (std / (std.mean(dim=(-2, -1), keepdim=True) + 1e-6)).clamp(0, 4)
+            absmean = (absmean / (absmean.mean(dim=(-2, -1), keepdim=True) + 1e-6)).clamp(0, 4)
+            present = (x.abs().amax(dim=(1, 2, 3), keepdim=True) > 1e-6).float()
+            present = present.expand_as(occupancy)
+            stats = torch.cat([occupancy, std, absmean, present], dim=1)
+            if stats.shape[-2:] != tuple(target_hw):
+                stats = F.adaptive_avg_pool2d(stats, target_hw)
+            return stats
 
     def _deform(self, inp: torch.Tensor, offset: torch.Tensor, weight: torch.Tensor,
                 mask: torch.Tensor) -> torch.Tensor:
