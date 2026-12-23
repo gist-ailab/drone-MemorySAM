@@ -510,7 +510,7 @@ def check_handoffs(reg=None):
 
 
 def scalar_replace(line, value):
-    m = re.match(r"^(\s*[A-Za-z_]+:\s*)(.*?)(\r?\n?)$", line)
+    m = re.match(r"^(\s*[A-Za-z_]+\s*:\s*)(.*?)(\r?\n?)$", line)
     if not m:
         return line
     raw = m.group(2)
@@ -525,6 +525,14 @@ def scalar_replace(line, value):
     return m.group(1) + quote + str(value) + quote + suffix + m.group(3)
 
 
+# config 파일 이름·SAVE_DIR 접두어는 저장소 관례를 따른다(ssh 별칭과 다른 서버).
+CFG_PREFIX = {"drone-demo": "dronedemo", "amphibious-demo": "amphibious"}
+
+
+def cfg_prefix(server):
+    return CFG_PREFIX.get(server, server)
+
+
 def derive(text, server, root):
     cfg = yaml.safe_load(text)
     save = cfg.get("SAVE_DIR")
@@ -533,17 +541,17 @@ def derive(text, server, root):
     base = Path(save).name
     if "_" not in base:
         raise ValueError("SAVE_DIR basename must contain '_' after server prefix")
-    new_save = str(Path(save).parent / (server + "_" + base.split("_", 1)[1]))
+    new_save = str(Path(save).parent / (cfg_prefix(server) + "_" + base.split("_", 1)[1]))
     if save.startswith("./") and not new_save.startswith("./"):
         new_save = "./" + new_save
     section = None
     seen = set()
     result = []
     for line in text.splitlines(keepends=True):
-        top = re.match(r"^([A-Za-z_][\w-]*):", line)
+        top = re.match(r"^([A-Za-z_][\w-]*)\s*:", line)
         if top:
             section = top.group(1)
-        key = re.match(r"^\s+([A-Za-z_]+):", line)
+        key = re.match(r"^\s+([A-Za-z_]+)\s*:", line)
         if top and top.group(1) == "SAVE_DIR":
             line = scalar_replace(line, new_save)
             seen.add("SAVE_DIR")
@@ -561,7 +569,7 @@ def derive(text, server, root):
 
 def derived_name(cfg, server):
     base = Path(cfg).name
-    return "configs/" + server + "-" + (base.split("-", 1)[1] if "-" in base else base)
+    return "configs/" + cfg_prefix(server) + "-" + (base.split("-", 1)[1] if "-" in base else base)
 
 
 def commit_derived(path, content, job_id):
