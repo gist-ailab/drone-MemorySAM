@@ -22,7 +22,8 @@
 | event | 0.796 | 1.000 |
 | radar | 1.000 | 1.000 |
 
-- radar 는 지금도 값이 거의 지켜진다. 따라서 이 런의 실제 변화는 LiDAR 와 event 다.
+- 학습 변환(실제 train 4장, 기준 config 와 같은 난수): RGB 와 라벨은 바이트 단위로 같고, 센서 지도의 평균 크기는 LiDAR 2.81 ~ 3.92배 · event 1.60 ~ 2.12배 · radar 1.18 ~ 1.31배가 된다.
+- 따라서 변화가 큰 것은 LiDAR 와 event 다. radar 는 평가 1536 에서는 그대로이고, 더 작게 줄이는 학습 배율에서만 조금 바뀐다.
 - 기동 로그에 `[SPARSE-RESAMPLE] mode=normalized keys=['event', 'lidar', 'radar']` 가 있어야 한다.
 
 ## 4. 기대와 위험
