@@ -23,7 +23,7 @@ hinton:
   ws: /SSDc/jemo_maeng/labq
   python: /home/jemo_maeng/miniconda3/envs/MMSS_SAM/bin/python
   pylibs: /SSDb/jemo_maeng/pylibs_p34
-  gpu_mem_gb: 24
+  gpu_mem_gb: 22   # [2026-12-24 manager] 실물 24GB 지만 TITAN RTX 는 bf16 이 없어 4센서 ViT-L 768 학습이 OOM(2026-11-17 · 11-28) → mem 24 작업은 받지 않음. 단일 센서 학습(실측 20.9GB)은 --mem 22 로 넣는다
   gpus: [GPU-bcc01d3f-5f5d-6974-1813-fe18818d2167, GPU-3a31d1e4-b512-70fa-d1de-135a9e425e4e]
   shared: true
   launcher: tmux
