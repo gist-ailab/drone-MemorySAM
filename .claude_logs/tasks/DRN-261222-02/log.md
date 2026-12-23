@@ -40,3 +40,4 @@
 - 기동 요청: manager 수신함 `20261222-160433-launch_request-748cb1d6`(전문: 기동 확인 기준 · 평가 묶음 · 결과 보낼 곳) + "MMSAM | monitoring" 세션에 SendMessage. 순서 = L0 · L1 먼저, L2 다음. drone-demo 의 지금 순서(팔 A test 예측 → DRN-261221-03 → DELIVER 공개 벤치 키트)는 그대로 두고, 배치 판단은 monitoring.
 - llm-route 작업 사본(`~/.local/state/llm-route/worktrees/port-matchteacher-muses-mcubes-20261222-154243-34d7279c`)은 남아 있다. `llm-route clean` 이 작업 기록 파일이 없어 `FileNotFoundError` 로 실패했다(RuntimeError 로 끝나 기록이 쓰이지 않은 것으로 보인다). 그 안의 변경은 9bdfe9a 에 모두 반영됐다.
 
+- 2026-12-23 14시대: user 가 "예전 7×7 결과를 확인하지 않고 2×2 가 맞다고 정할 수 있느냐"고 물어 입력 표현을 다시 쟀다(`input_representation_check.md`). 지금 LiDAR 지도에 움직임 보정이 꺼져 있다는 것, 최댓값 확대가 먼 배경으로 작은 물체를 덮는다는 것을 확인했다. 입력 비교 세 팔은 제안만 했고 등록하지 않았다.

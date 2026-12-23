@@ -7,6 +7,12 @@ period: 2026-07-01 ~ 2026-12-31
 > **역할**: 2026 하반기(2026-07-01~) 역시간순 진행 로그. **새 진행 엔트리는 이 파일 최상단(이 안내 블록 바로 아래)에 추가**한다.
 > 현재 상태는 [current.md](current.md), 2026-06-30 이전 이력은 [history-2026H1.md](history-2026H1.md) 참조.
 
+## 2026-12-23 낮 — MUSES 결과 세 건 판독, 다음 단계 등록 (세션 "mmsam | manuscript discussion", method)
+- MUSES 학습 기하를 DGFusion 과 맞춘 단일 패스(DRN-261222-03): 공식 val 1536 79.77(지금 기하 82.06, −2.29), 결측 15조합 61.73(64.67). 클래스 19개 중 18개 하락. 사전 기각 기준에 해당한다. 평가 배율을 DGFusion 과 같은 0.95배(1824)로 올리면 78.89 로 더 낮아, 평가 배율은 원인이 아니다. 남은 후보는 평가 입력의 채움(화면의 44%), 학습 길이, 조각이 덮는 범위이고, 채움은 재학습 없이 가를 수 있어 스크립트(`tools/diag_muses_rect_eval.py`)를 만들었다. 분석 `tasks/DRN-261222-03/analysis.md`.
+- LiDAR 단독 진단(DRN-261222-02): 값이 있는 화소끼리만 평균하는 축소가 지금 축소보다 +3.05(53.52 → 56.56, 평가 1536), 1024 에서 +1.47. 사전 진행 기준 +2.0 충족. 전용 희소 인코더 판(L2)은 hinton 학습 중. 분석 `tasks/DRN-261222-02/analysis.md`.
+- RGB 없이 학습한 전용 모델(DRN-261221-03): RGB 없는 7조합 평균 45.38 대 45.36(+0.02). RGB 를 빼고 학습해도 오르지 않는다. 분석 `tasks/DRN-261221-03/analysis.md`.
+- 등록: MUSES 4센서 단일 패스에 같은 축소 수정을 적용한 런 DRN-261223-05(idea, user 확인 대기). config `amphibious-…_A2L9singlepassSR_s2_768.yaml`.
+
 ## 2026-12-23 — DELIVER 입력 처리를 DGFusion 과 맞춘 세 판, 평가 도구 수정 (세션 "mmsam | manuscript discussion", method)
 - DGFusion 공식 저장소에서 DELIVER 학습 설정을 확인했다: MUSES 와 같은 학습 기하(짧은 변 512 ~ 2048 의 16단계 무작위, 조각 512×1024, 배치 8 · 200k 반복, 평가 1024²). 원본 1042² 대비 0.49 ~ 1.97배이고, 우리는 0.37 ~ 1.47배라 MUSES 보다 차이가 훨씬 작다. 카메라가 아닌 센서는 nearest 로 크기를 바꾸고, LiDAR · event 점은 3×3 으로 넓힌다(학습 · 평가 모두).
 - user 지시("우리 deliver 를 dgfusion 에 맞게 맞춰줘", monitoring 이 직접 들음)로 두 옵션을 추가했다: `DATASET.SPARSE_RESAMPLE: nearest`, `DATASET.POINT_DILATION: {lidar: 3, event: 3}`(코딩 워커 glm, 이 세션 검수). 옵션이 없는 기존 config 의 학습 · 평가 입력은 이전 코드와 바이트 단위로 같다(108건 비교).
