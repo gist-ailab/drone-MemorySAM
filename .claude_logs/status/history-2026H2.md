@@ -7,6 +7,13 @@ period: 2026-07-01 ~ 2026-12-31
 > **역할**: 2026 하반기(2026-07-01~) 역시간순 진행 로그. **새 진행 엔트리는 이 파일 최상단(이 안내 블록 바로 아래)에 추가**한다.
 > 현재 상태는 [current.md](current.md), 2026-06-30 이전 이력은 [history-2026H1.md](history-2026H1.md) 참조.
 
+## 2026-12-23 — DELIVER 입력 처리를 DGFusion 과 맞춘 세 판, 평가 도구 수정 (세션 "mmsam | manuscript discussion", method)
+- DGFusion 공식 저장소에서 DELIVER 학습 설정을 확인했다: MUSES 와 같은 학습 기하(짧은 변 512 ~ 2048 의 16단계 무작위, 조각 512×1024, 배치 8 · 200k 반복, 평가 1024²). 원본 1042² 대비 0.49 ~ 1.97배이고, 우리는 0.37 ~ 1.47배라 MUSES 보다 차이가 훨씬 작다. 카메라가 아닌 센서는 nearest 로 크기를 바꾸고, LiDAR · event 점은 3×3 으로 넓힌다(학습 · 평가 모두).
+- user 지시("우리 deliver 를 dgfusion 에 맞게 맞춰줘", monitoring 이 직접 들음)로 두 옵션을 추가했다: `DATASET.SPARSE_RESAMPLE: nearest`, `DATASET.POINT_DILATION: {lidar: 3, event: 3}`(코딩 워커 glm, 이 세션 검수). 옵션이 없는 기존 config 의 학습 · 평가 입력은 이전 코드와 바이트 단위로 같다(108건 비교).
+- 등록: DELIVER 단일 패스 DRN-261223-02(기하만 맞춘 판을 학습 시작 전에 정합 판으로 바꿈), 공유 안내 SGA DRN-261223-03, 값 교환 SGA DRN-261223-04. 맞춘 것 · 남긴 것 · 이유는 `tasks/DRN-261223-02/plan.md` 1절. 배치는 monitoring 이 한다.
+- `tools/muses_robust_eval.py` 가 RGB 없는 모델에서 `KeyError: 'img'` 로 멈추던 것을 고쳤다(develop ae3a784).
+- 소요 시간: DELIVER 단일 패스 ViT-L 40 epoch 은 RTX 5090 한 장 14시간 53분, RTX 3090 한 장 약 31시간이다.
+
 ## 2026-12-22 오후 — 목표 1순위 재정의와 희소 센서 입력 진단 설계 (세션 "mmsam | manuscript discussion", method)
 - 세미나 질의응답 세션이 user 의 직접 발언 두 가지를 전했다: 목표 1순위는 센서가 모두 있을 때의 SOTA(EMM · RMM 2순위, RGB 없는 조합은 주 목표 아님), 그리고 "single pass 보다 성능이 높게하려면, 멀티모달을 잘 활용하려면 어떤 구조를 만들어야될지"에 대한 조사 · 설계 동의. 여지 확인 DRN-261221-03 은 user 가 그 세션에 직접 승인해 DELIVER 공개 벤치 키트 앞으로 옮겨졌다(이 세션은 drone-demo 판 config 024dc39 를 파생).
 - GPU 전 측정(모델 없음, MUSES val 24장): 학습 · 평가의 bilinear(antialias) 축소가 LiDAR 거리 값을 같은 자리 유효 점 평균의 중앙값 0.26배(768) · 0.42배(1536)로 희석한다(±10% 안 0% · 12%). 유효 화소 정규화 축소는 1.000배 · 99.5% 이상을 지킨다. 동결 patch embedding 입력의 평균 절댓값은 LiDAR 0.012 · event 0.007 · radar 0.09 대 RGB 1.18. 원자료 NAS `analysis_logs/muses_sparse_input_resample_20261222/`.
