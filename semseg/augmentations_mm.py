@@ -881,6 +881,27 @@ class UnpadToNative:
         return sample
 
 
+class DilatePoints:
+    """[DRN-261223-02] 점 센서(lidar·event) 지도를 k×k 최댓값으로 넓힌다.
+
+    DGFusion 이 점 입력을 3×3 dilate 해서 먹는 것과 같은 전처리.
+    cv2.dilate(x, np.ones((k, k), np.uint8), iterations=1) 와 화소 단위로 같다
+    (테두리 밖은 cv2 도 max_pool2d 도 결과에 끼지 않는다. 채널마다 따로).
+    난수를 쓰지 않는다(RNG 불변).
+    """
+
+    def __init__(self, kernels: dict) -> None:
+        self.kernels = dict(kernels)
+
+    def __call__(self, sample: dict) -> dict:
+        for k, size in self.kernels.items():
+            if k not in sample:
+                continue
+            v = sample[k]
+            sample[k] = F.max_pool2d(v[None].float(), size, stride=1, padding=size // 2)[0].to(v.dtype)
+        return sample
+
+
 class RandomShortSideResizeCrop:
     """Resize the native short side to a sampled size, then pad and crop."""
 
@@ -903,8 +924,8 @@ class RandomShortSideResizeCrop:
         for k, v in sample.items():
             if k == 'mask':
                 resized = TF.resize(v, (nh, nw), TF.InterpolationMode.NEAREST)
-            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
-                resized = _resize_sparse_normalized(v, (nh, nw))
+            elif k in self.sparse_keys and self.sparse_mode != 'none':
+                resized = _resize_sparse(v, (nh, nw), self.sparse_mode)
             else:
                 resized = TF.resize(v, (nh, nw), TF.InterpolationMode.BILINEAR)
             sample[k] = TF.pad(resized, padding, fill=self.seg_fill if k == 'mask' else 0)
@@ -970,6 +991,19 @@ def _resize_sparse_normalized(v: Tensor, size) -> Tensor:
     return torch.where(den > 1e-6, num / den.clamp_min(1e-6), torch.zeros_like(num))
 
 
+def _resize_sparse(v: Tensor, size, mode: str) -> Tensor:
+    """[DRN-261223-02] 희소 센서 축소 모드 디스패처.
+
+    'normalized' = 유효 점 질량 보존(위 함수). 'nearest' = PIL NEAREST 와 같은
+    화소 중심 정렬 — torch 'nearest' 는 반 화소 어긋나므로 NEAREST_EXACT 를 쓴다
+    (DGFusion 이 점 지도를 그대로 nearest 로 줄이는 것과 같은 처리)."""
+    if mode == 'normalized':
+        return _resize_sparse_normalized(v, size)
+    if mode == 'nearest':
+        return TF.resize(v, size, TF.InterpolationMode.NEAREST_EXACT)
+    raise ValueError(f"unknown sparse_mode {mode!r} (expected 'normalized' or 'nearest')")
+
+
 class Resize:
     def __init__(self, size: Union[int, Tuple[int], List[int]], sparse_keys=None,
                  sparse_mode: str = 'none') -> None:
@@ -978,9 +1012,9 @@ class Resize:
             size: Desired output size.
                 If size is a sequence, the output size will be matched to this.
                 If size is an int, the smaller edge of the image will be matched to this number maintaining the aspect ratio.
-            sparse_keys: [DRN-261222-02] 희소 센서 키 집합. sparse_mode == 'normalized'
-                일 때만 이 키들을 유효 화소 정규화 축소한다. None 이면 빈 집합(기존 동작).
-            sparse_mode: 'none'(기존) | 'normalized'.
+            sparse_keys: [DRN-261222-02] 희소 센서 키 집합. sparse_mode != 'none'
+                일 때만 이 키들을 희소 전용 축소한다. None 이면 빈 집합(기존 동작).
+            sparse_mode: 'none'(기존) | 'normalized' | 'nearest' [DRN-261223-02].
         """
         self.size = size
         self.sparse_keys = frozenset(sparse_keys) if sparse_keys else frozenset()
@@ -995,8 +1029,8 @@ class Resize:
         for k, v in sample.items():
             if k == 'mask':
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.NEAREST)
-            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
-                sample[k] = _resize_sparse_normalized(v, (nH, nW))
+            elif k in self.sparse_keys and self.sparse_mode != 'none':
+                sample[k] = _resize_sparse(v, (nH, nW), self.sparse_mode)
             else:
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.BILINEAR)
         # img = TF.resize(img, (nH, nW), TF.InterpolationMode.BILINEAR)
@@ -1008,8 +1042,8 @@ class Resize:
         for k, v in sample.items():
             if k == 'mask':
                 sample[k] = TF.resize(v, (alignH, alignW), TF.InterpolationMode.NEAREST)
-            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
-                sample[k] = _resize_sparse_normalized(v, (alignH, alignW))
+            elif k in self.sparse_keys and self.sparse_mode != 'none':
+                sample[k] = _resize_sparse(v, (alignH, alignW), self.sparse_mode)
             else:
                 sample[k] = TF.resize(v, (alignH, alignW), TF.InterpolationMode.BILINEAR)
         # img = TF.resize(img, (alignH, alignW), TF.InterpolationMode.BILINEAR)
@@ -1045,8 +1079,8 @@ class RandomResizedCrop:
         for k, v in sample.items():
             if k == 'mask':
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.NEAREST)
-            elif k in self.sparse_keys and self.sparse_mode == 'normalized':
-                sample[k] = _resize_sparse_normalized(v, (nH, nW))
+            elif k in self.sparse_keys and self.sparse_mode != 'none':
+                sample[k] = _resize_sparse(v, (nH, nW), self.sparse_mode)
             else:
                 sample[k] = TF.resize(v, (nH, nW), TF.InterpolationMode.BILINEAR)
 
@@ -1113,15 +1147,15 @@ def _sparse_resample_cfg(dataset_cfg: Optional[dict]):
     """[DRN-261222-02] DATASET.SPARSE_RESAMPLE / SPARSE_KEYS 를 읽는다.
 
     기본 = ('none', {'lidar','event','radar'}) → mode 'none' 이면 축소 분기가 돌지
-    않아 기존 config byte-동일. 'none'·'normalized' 외의 모드, SPARSE_KEYS 에 'img'·
-    'mask' 가 있으면 ValueError."""
+    않아 기존 config byte-동일. 'none'·'normalized'·'nearest' 외의 모드, SPARSE_KEYS
+    에 'img'·'mask' 가 있으면 ValueError."""
     default_keys = ('lidar', 'event', 'radar')
     if not dataset_cfg:
         return 'none', frozenset(default_keys)
     mode = str(dataset_cfg.get('SPARSE_RESAMPLE', 'none')).lower()
-    if mode not in ('none', 'normalized'):
+    if mode not in ('none', 'normalized', 'nearest'):
         raise ValueError(
-            f"DATASET.SPARSE_RESAMPLE 는 'none' 또는 'normalized' 여야 한다 "
+            f"DATASET.SPARSE_RESAMPLE 는 'none'·'normalized'·'nearest' 여야 한다 "
             f"(got {dataset_cfg.get('SPARSE_RESAMPLE')!r}).")
     keys = dataset_cfg.get('SPARSE_KEYS', list(default_keys))
     keys = [str(k) for k in keys]
@@ -1133,6 +1167,39 @@ def _sparse_resample_cfg(dataset_cfg: Optional[dict]):
         # 기동 확인용 한 줄(기본 'none' 이면 출력 없음 → 기존 로그 불변).
         print(f"[SPARSE-RESAMPLE] mode={mode} keys={sorted(keys)}", flush=True)
     return mode, frozenset(keys)
+
+
+def _point_dilation_cfg(dataset_cfg: Optional[dict]) -> Optional[dict]:
+    """[DRN-261223-02] DATASET.POINT_DILATION ({센서 이름: 양의 홀수 k}) 를 읽는다.
+
+    키가 없거나 None·빈 dict 면 None → 기존 파이프라인 byte-동일. dict 가 아니거나,
+    키에 'img'·'mask' 가 있거나, 값이 양의 홀수 int 가 아니면(bool 도 거부) ValueError.
+    값 1 은 넓히지 않는다는 뜻이라 제외하고, 남는 것이 없으면 None."""
+    if not dataset_cfg:
+        return None
+    raw = dataset_cfg.get('POINT_DILATION')
+    if raw is None or raw == {}:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"DATASET.POINT_DILATION 은 {{센서: 양의 홀수 k}} dict 여야 한다 "
+            f"(got {raw!r}).")
+    kernels = {}
+    for sensor, k in raw.items():
+        if sensor in ('img', 'mask'):
+            raise ValueError(
+                "DATASET.POINT_DILATION 키에 'img'·'mask' 를 넣을 수 없다 "
+                f"(got {sorted(map(str, raw))!r}).")
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1 or k % 2 == 0:
+            raise ValueError(
+                f"DATASET.POINT_DILATION[{sensor!r}] 값은 양의 홀수 int 여야 한다 "
+                f"(got {k!r}).")
+        if k > 1:
+            kernels[str(sensor)] = k
+    if not kernels:
+        return None
+    print('[POINT-DILATION] ' + ' '.join(f'{s}={k}' for s, k in sorted(kernels.items())), flush=True)
+    return kernels
 
 
 def get_train_augmentation(
@@ -1170,6 +1237,10 @@ def get_train_augmentation(
     transforms = []
     if geometry == 'native_crop':
         transforms.append(UnpadToNative(native_hw, seg_fill))
+    _pd_kernels = _point_dilation_cfg(dataset_cfg)   # [DRN-261223-02]
+    if _pd_kernels:
+        # UnpadToNative 은 채움 영역이 0 인지 검사하므로 그 뒤, 정사각 변환 앞에 둔다.
+        transforms.append(DilatePoints(_pd_kernels))
     if _use_multiaqua_resize_pad(dataset_cfg):
         transforms.append(ResizeWidthPadToSquare(t_size, seg_fill=seg_fill))
     _dgf_aug = bool((dataset_cfg or {}).get('DGFUSION_AUG', False))
@@ -1282,6 +1353,9 @@ def get_val_augmentation(
     tm, ts = _get_thermal_stats(dataset_cfg)
     t_size = size if isinstance(size, int) else (size[0] if isinstance(size, (list, tuple)) else size)
     transforms = []
+    _pd_kernels = _point_dilation_cfg(dataset_cfg)   # [DRN-261223-02] 학습과 동일한 점 확장
+    if _pd_kernels:
+        transforms.append(DilatePoints(_pd_kernels))
     if _use_multiaqua_resize_pad(dataset_cfg):
         transforms.append(ResizeWidthPadToSquare(t_size, seg_fill=dataset_cfg.get('IGNORE_LABEL', 255) if dataset_cfg else 255))
     _sp_mode, _sp_keys = _sparse_resample_cfg(dataset_cfg)   # [DRN-261222-02]

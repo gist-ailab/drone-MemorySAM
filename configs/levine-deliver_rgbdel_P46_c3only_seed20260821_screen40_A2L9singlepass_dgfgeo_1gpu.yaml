@@ -1,4 +1,4 @@
-# [DRN-261223-02 · DELIVER · DGFusion 학습 기하] 단일 패스(어댑터 없음), 시드 20260821. 원본 = configs/levine-deliver_rgbdel_P46_c3only_seed20260821_screen40_A2L9sgaSideL_1gpu.yaml
+# [미등록 · DELIVER · DGFusion 학습 기하만] 단일 패스(정합 판 DRN-261223-02 에서 차이가 나면 원인 분리용)(어댑터 없음), 시드 20260821. 원본 = configs/levine-deliver_rgbdel_P46_c3only_seed20260821_screen40_A2L9sgaSideL_1gpu.yaml
 # 바꾼 키: DATASET.TRAIN_GEOMETRY · NATIVE_HW · NATIVE_SHORT_SIDES · NATIVE_CROP, SAVE_DIR, MODEL.SGA 제거. TRAIN.IMAGE_SIZE 768 은 모델 img_size 용으로 그대로 둔다.
 # [DRN-261214-02 2026-12-14 analysis · user 직접 지시('응 ViT-L 구조안내 어댑터 3시드 등록하고 monitoring에 보내줘')] 구조 안내 어댑터(SGA) S 팔, DINOv3 ViT-L.
 #   원본 = configs/levine-deliver_rgbdel_P46_c3only_seed20260903_screen40_A2L9singlepass_1gpu.yaml. 바뀐 변수 = MODEL.SGA 블록 신규(DRN-261210-02 S 팔과 같은 값). 부수 = TRAIN.SEED 20260821 · SAVE_DIR.
