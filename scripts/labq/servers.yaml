@@ -64,7 +64,7 @@ drone-demo:
   python: /home/ailab-drone-demo/workspace/jemo_maeng/venvs/dms/bin/python
   pylibs: ''
   gpu_mem_gb: 32
-  gpus: []   # [2026-12-23 manager] labq 이전 체인(DELIVER 키트 → LiDAR 단독)이 쓰는 중이라 제외. 체인이 끝나면 [0]
+  gpus: [0]   # [2026-12-23 manager] drone-demo 재부팅(14:46)으로 이전 체인 종료 → labq 로 복귀
   shared: false
   launcher: tmux
   dset: {MUSES: /home/ailab-drone-demo/workspace/jemo_maeng/dset/MUSES, DELIVER: /home/ailab-drone-demo/workspace/jemo_maeng/dset/DELIVER, MCubeS: /home/ailab-drone-demo/workspace/jemo_maeng/dset/MCubeS}
@@ -74,7 +74,7 @@ amphibious-demo:
   python: /home/ailab/workspace/jemo_maeng/venvs/dms/bin/python
   pylibs: ''
   gpu_mem_gb: 32
-  gpus: []   # [2026-12-23 manager] labq 이전 체인((가) → (나) DGFusion 학습 기하)이 GPU 대기 중이라 제외. 체인이 끝나면 [0]
+  gpus: [0]   # [2026-12-23 manager] 이전 체인((나) 학습·평가) 이 GPU 를 쓰는 동안은 남의 점유로 보여 자동으로 비켜 감
   shared: true
   launcher: setsid
   dset: {MUSES: /home/ailab/workspace/jemo_maeng/dset/MUSES, DELIVER: /home/ailab/workspace/jemo_maeng/dset/DELIVER, MCubeS: /home/ailab/workspace/jemo_maeng/dset/MCubeS}
