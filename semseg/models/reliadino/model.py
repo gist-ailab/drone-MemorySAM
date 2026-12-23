@@ -35,7 +35,7 @@ from .hires_adapter import HiResAdapter
 from .sga import StructureGuidedAdapter
 from semseg.datasets.degrade import OP_NAMES
 from .encoder import FrozenViTEncoder, SimpleFPN, LayerNorm2d
-from .fusion import ReliabilityGatedFusion, XAttnTrunk, MeanFusionTrunk
+from .fusion import ReliabilityGatedFusion, XAttnTrunk, MeanFusionTrunk, ce_ignore255
 from .m2f_head import MaskQueryLiteHead
 from .panoptic_head import MaskClsHead
 
@@ -2439,8 +2439,8 @@ class ReliaDINO(nn.Module):
             gt_r = F.interpolate(gt_mask.unsqueeze(1).float(),
                                  size=routed.shape[-2:],
                                  mode='nearest').squeeze(1).long()
-            aux['router_ce'] = self.p39_router_ce_w * F.cross_entropy(
-                routed.float(), gt_r, ignore_index=255)
+            aux['router_ce'] = self.p39_router_ce_w * ce_ignore255(
+                routed.float(), gt_r)
         if (self.p44_hard_pixel_aux and self.training and gt_mask is not None
                 and self._last_p44_mask is not None):
             # [P44-M3] 마스킹 영역에서 **fused가 지금 틀린 픽셀**에 한해 생존 모달의
