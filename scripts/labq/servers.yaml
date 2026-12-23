@@ -4,10 +4,10 @@ levine:
   python: /home/jemo_maeng/miniconda3/envs/MMSS_SAM/bin/python
   pylibs: /SSDb/jemo_maeng/pylibs_p34
   gpu_mem_gb: 24
-  gpus: [1, 2, 3, 4, 5, 6, 7]   # [2026-12-23 manager] GPU0 은 labq 이전 대기 스크립트(LiDAR 단독 L0)가 잡을 자리라 제외. 그 런이 시작·종료되면 되돌린다
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]   # [2026-12-23 manager] LiDAR 단독 L0 끝나 GPU0 제외 해제
   shared: true
   launcher: tmux
-  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES}
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES, DELIVER: /SSDd/jemo_maeng/dset/DELIVER, MCubeS: /SSDb/jemo_maeng/dset/MCubeS}
   env: {}
 bengio:
   ws: /SSDe/jemo_maeng/labq
@@ -27,7 +27,7 @@ hinton:
   gpus: [GPU-bcc01d3f-5f5d-6974-1813-fe18818d2167, GPU-3a31d1e4-b512-70fa-d1de-135a9e425e4e]
   shared: true
   launcher: tmux
-  dset: {MUSES: /SSDc/jemo_maeng/dset/MUSES}
+  dset: {MUSES: /SSDc/jemo_maeng/dset/MUSES, DELIVER: /SSDb/jemo_maeng/dset/DELIVER, MCubeS: /SSDc/jemo_maeng/dset/MCubeS}
   env: {}
 yeon:
   ws: /SSDb/jemo_maeng/labq
@@ -37,7 +37,7 @@ yeon:
   gpus: [0, 1, 2, 3, 4, 5, 7]
   shared: true
   launcher: tmux
-  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES}
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES, DELIVER: /SSDb/jemo_maeng/dset/DELIVER}
   env: {}
 jarvis:
   ws: /SSDb/jemo_maeng/labq
@@ -47,7 +47,7 @@ jarvis:
   gpus: [0, 1, 2, 3, 4, 5, 6, 7]
   shared: true
   launcher: tmux
-  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES}
+  dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES, DELIVER: /SSDb/jemo_maeng/dset/DELIVER, MCubeS: /SSDb/jemo_maeng/dset/MCubeS}
   env: {}
 lecun:
   ws: /SSDb/jemo_maeng/labq
@@ -67,7 +67,7 @@ drone-demo:
   gpus: []   # [2026-12-23 manager] labq 이전 체인(DELIVER 키트 → LiDAR 단독)이 쓰는 중이라 제외. 체인이 끝나면 [0]
   shared: false
   launcher: tmux
-  dset: {MUSES: /home/ailab-drone-demo/workspace/jemo_maeng/dset/MUSES}
+  dset: {MUSES: /home/ailab-drone-demo/workspace/jemo_maeng/dset/MUSES, DELIVER: /home/ailab-drone-demo/workspace/jemo_maeng/dset/DELIVER, MCubeS: /home/ailab-drone-demo/workspace/jemo_maeng/dset/MCubeS}
   env: {}
 amphibious-demo:
   ws: /home/ailab/workspace/jemo_maeng/labq
@@ -77,5 +77,5 @@ amphibious-demo:
   gpus: []   # [2026-12-23 manager] labq 이전 체인((가) → (나) DGFusion 학습 기하)이 GPU 대기 중이라 제외. 체인이 끝나면 [0]
   shared: true
   launcher: setsid
-  dset: {MUSES: /home/ailab/workspace/jemo_maeng/dset/MUSES}
+  dset: {MUSES: /home/ailab/workspace/jemo_maeng/dset/MUSES, DELIVER: /home/ailab/workspace/jemo_maeng/dset/DELIVER, MCubeS: /home/ailab/workspace/jemo_maeng/dset/MCubeS}
   env: {}
