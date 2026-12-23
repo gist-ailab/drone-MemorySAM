@@ -3473,6 +3473,7 @@ config `hpca100-muses_rgbelr_P47_d1_dgfproj_4modal.yaml`. base = P39.1-rank MUSE
 
 **⑤ 🔴 재시도 금지**
 - **입력 투영 밀도화(dilation + motion-comp)** — 4.99× 밀도화가 −0.04. 데이터 전처리 축은 이쪽으로 소진됐다.
+  - **2026-12-23 정정**: 이 금지는 LiDAR 단독 비교(DRN-261223-06)에 한해 user 승인으로 풀었다. 이 런은 LiDAR 점 크기 · LiDAR 움직임 보정 · event 점 크기를 함께 바꾼 한 시드 학습이고, 공식 test 차이 −0.78 은 같은 계열에서 시드만 바꿨을 때의 차이(79.788 → 78.786, −1.00)보다 작으며, 등록했던 기제 확인(LiDAR 를 뺐을 때의 하락)을 재지 않았다. 그 확인은 DRN-261223-07(학습 없는 재평가)이 한다. 4센서 재시도는 두 결과 뒤에 정한다. 근거: `tasks/DRN-261222-02/input_representation_check.md`.
 - **val-best 단일 수치의 ±0.3 이내 차이로 우열을 판정하는 것** — seed 분산 0.92, 밴드 폭 0.3.
 
 ---
@@ -3617,7 +3618,7 @@ stuff는 기존대로 클래스 병합. P48-c(task token)는 2차. **semantic �
 | **9** | **모달 드롭아웃/마스킹으로 약모달 사용 강제**(3변형 전멸) | P33 무조건 dropout(no-op) → P42 균형 마스킹(FRAC 0.3/0.5/0.7 **단조 열화**) → P44 B-3 국소 마스킹(−1.36) | `experiments/plan.md` P42 완주 수치; [analysis/2026-07-28-p44-bmr-muses-standard-analysis.md](../experiments/analysis/2026-07-28-p44-bmr-muses-standard-analysis.md) |
 | **10** | **gradient-level 모달 균형화**(MMPareto·peer 증류·OGM-GE) | P44 BMR(공식 test **78.429**, fog_night **−13.2**) · P47-2(−0.69, 진단 반증) | 위 P44 분석 + `experiments/monitor-log.md` 2026-08-04 P47-2 per-modal 로그(**RGB에 3.2× 가중을 줘도 uni-modal 성적 불변**) |
 | **11** | **"RGB(지배 모달)가 under-optimize돼 있다"는 진단** | P47-2 | 위와 동일 — arm①/arm② img acc 0.949/0.951, ce 0.143/0.141로 **가중치 무관** |
-| **12** | **입력 투영 밀도화(DGFusion식 dilation+motion-comp)** | P47-1 (MUSES 4모달) | 4.99× 밀도화 → val 82.58 = 3모달 82.62 **−0.04(노이즈 내)**, ep172 이후 122ep 무갱신 |
+| **12** | **입력 투영 밀도화(DGFusion식 dilation+motion-comp)** | P47-1 (MUSES 4모달) | 4.99× 밀도화 → val 82.58 = 3모달 82.62 **−0.04(노이즈 내)**, ep172 이후 122ep 무갱신. **2026-12-23 정정: LiDAR 단독 비교는 user 승인으로 다시 시험 중(DRN-261223-06), 근거와 이유는 P47-1 절 ⑤** |
 | **13** | **"lidar 표현이 4.7차원으로 붕괴했다"는 서술** | 2026-08-05 피쳐 통계 | lidar eff.rank는 **231.3(전 모달 최고)**, 4.68은 **FUSED**다(§0-d). ⚠️ P39-DPC 시절의 lidar 4.7은 **별개의 정당한 측정**이며 VICReg으로 78~100으로 복구됨 |
 | **14** | **입력 스케일 불일치를 "lidar 붕괴의 원인"으로 지목** / **그것을 노벨티로 주장** | 2026-08-05 | 불일치는 **실재**(img z-score vs lidar [0,0.38], `encoder.py:273`)하나 위 #13으로 원인 가설은 반증. 그리고 **버그 수정이지 노벨티가 아니다**(user 지정 2026-08-05) |
 | **15** | **리더보드의 "모달 수 ↔ 순위" 역상관을 설계 근거로 사용** | 2026-08-04 철회 | 통제 within-method ablation은 **전부 단조 증가**(CAFuser Table IX: 55.7→58.7→59.3→59.7; DGFusion CLE 51.6→CLDE 56.7). [analysis/2026-08-04-sota-landscape-recheck.md](../experiments/analysis/2026-08-04-sota-landscape-recheck.md) §3 |
