@@ -8,3 +8,9 @@
   - 첫 확인에서는 세 경우 모두 0.2198 이 나왔다. CPU 에서 쿼리 머리가 NaN 을 내는 기존 문제(ISSUE-044)였고, 어텐션을 기본 계산 방식으로 바꾸면 사라진다. GPU 평가에는 해당하지 않는다.
 - 평가 스크립트 `scripts/runs/eval_muses_old_lidar_dependence.sh`: 명령 18개가 맞게 만들어지는 것을 `DRY=1` 로 확인했다. GPU 에서 돌려 보지는 않았다.
 - 체크포인트와 필요한 지도: 이 PC 의 `/mnt/SSD2/muses_lidar_input_20261223/`(`ckpts/`, `maps_dgf_val_event_radar.tar`, LiDAR 는 `maps_lidar3_trainval.tar` 의 `projected_to_rgb_dgf/lidar/val`). 체크포인트는 `/ailab_mat2/personal/jemo_maeng/dset/MUSES_lidar_input_20261223/ckpts/` 에도 md5 를 맞춰 두었다(게이트웨이가 돌아와야 읽힌다).
+
+## 2026-12-24 04:36 기동 (method 요청, manager 기동)
+
+- 요청: manager 수신함 `20261224-043107-request-1bdc8029`. 승인 = user 가 2026-12-23 14:37 에 이 세션에서 직접 "응 그렇게 해".
+- hinton GPU0(TITAN RTX), tmux `labq:hn0607`, 로그 `/SSDc/jemo_maeng/labq/eval/hn_0607_20261224/chain.log`. 체크포인트 셋과 지도 묶음의 md5 가 모두 일치했다(manager 확인).
+- 세 체크포인트의 1024 · 전 센서 칸을 먼저 재서 82.58 · 82.35 · 82.05 와 ±0.1 안에서 맞는지 본다. 하나라도 벗어나면 자동으로 멈춘다. 한 칸이 약 9분(장당 2.2초)이다.
