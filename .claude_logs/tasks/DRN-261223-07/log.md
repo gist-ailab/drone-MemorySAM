@@ -21,3 +21,8 @@
 - 체인의 재현 검사가 없는 키(`mIoU`)를 읽어 이 정상 결과를 실패로 처리했다. 올바른 키는 `internal_letterbox_1024` 안의 `mIoU_present_classes` 다. 이 세션이 결과 파일의 구조를 보고 manager 에게 알렸고, manager 가 고친 체인(`hn_0607_v2.sh`)에서 같은 칸이 통과했다.
 - 그 사이 옛 체인이 DRN-261223-06 의 첫 학습을 04:46:42 에 시작해 GPU0 에서 평가와 겹쳤다. manager 가 04:57:18 에 평가를 멈추고 학습을 남겼다. 이 항목의 나머지 17칸은 다른 GPU 가 비면 돌린다. 끝난 칸은 폴더에 결과가 있어 다시 돌리지 않는다.
 - 결과 폴더: hinton `/SSDc/jemo_maeng/labq/eval/hn_0607_20261224/muses_old_lidar_dependence_20261224/`.
+
+## 2026-12-24 08:29 ~ 10:05 drone-demo 에서 18칸 완료
+
+- RTX 5090 한 장에서 약 1시간 36분. 18칸 모두 rc=0. 원본은 NAS `analysis_logs/muses_old_lidar_dependence_20261224/` 에 있고 이 세션이 report.json 18개를 다시 읽어 manager 보고값과 일치함을 확인했다.
+- 유효 조건: 기준 s3 의 내부 1024 값이 82.160 으로 기대 82.05 보다 0.11 높아 ±0.1 을 0.01 넘었다. 다른 두 모델은 통과했다. s3 를 빼도 결론이 같아 그대로 분석했다(`analysis.md` 2절).
