@@ -39,6 +39,18 @@ from .quality_head import QualityHead, quality_loss   # [P54-QAF] import 만(수
 EPS = 1e-6
 
 
+def ce_ignore255(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """F.cross_entropy(ignore_index=255) 와 같다. 유효 화소가 하나도 없을 때만 값이 다르다.
+
+    [DRN-261223-01 2026-12-24] 줄인 GT 에 유효 칸이 없으면 F.cross_entropy 는 0/0 = nan 을
+    돌려준다. 기울기는 원래도 0 이라 학습은 바뀌지 않지만, epoch 누적 평균으로 찍는 Loss 가
+    그 epoch 끝까지 nan 으로 보여 고장으로 오인된다. 값 0(기울기 0)으로 바꾼다.
+    """
+    if bool((target != 255).any()):
+        return F.cross_entropy(logits, target, ignore_index=255)
+    return logits.sum() * 0.0
+
+
 class AuxDecoder(nn.Module):
     """Light per-modality conv decoder at token resolution (stride 16).
 
@@ -1031,7 +1043,7 @@ class ReliabilityGatedFusion(nn.Module):
                     # [발견C] masked img 샘플 제외 — 0-입력에서 GT를 예측하도록 img 브랜치를
                     # 학습시키는 오염(위치기반 장면 prior 환각) 방지. 비마스킹 샘플만 CE.
                     keep = (img_mask < 0.5).nonzero(as_tuple=True)[0]
-                    ce.append(F.cross_entropy(lg[keep], gt_ds[keep], ignore_index=255)
+                    ce.append(ce_ignore255(lg[keep], gt_ds[keep])
                               if keep.numel() > 0 else lg.new_zeros(()))
                 elif img_mask is not None and i == img_idx:
                     # [P44-B3] 국소 마스킹판 발견C — **지워진 영역의 픽셀만** ignore.
@@ -1042,7 +1054,7 @@ class ReliabilityGatedFusion(nn.Module):
                     ce.append(F.cross_entropy(lg, gt_i, ignore_index=255)
                               if bool((gt_i != 255).any()) else lg.new_zeros(()))
                 else:
-                    ce.append(F.cross_entropy(lg, gt_ds, ignore_index=255))
+                    ce.append(ce_ignore255(lg, gt_ds))
             aux['aux_ce'] = sum(ce) / len(ce)
             if self.calibrate:
                 aux['rbma_cal_loss'] = self._calibration_loss(aux_logits, gt_mask)
