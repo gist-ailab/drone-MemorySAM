@@ -11,6 +11,7 @@ import sys, json, re, time, random, argparse, numpy as np, torch, torch.nn as nn
 ap = argparse.ArgumentParser(); ap.add_argument('npz'); ap.add_argument('--out', required=True)
 ap.add_argument('--readers', default='cls,lin,mlpres,mlp'); ap.add_argument('--folds', default='rec,image'); ap.add_argument('--nulls', default='other_rec,same_cell,shuffled')
 ap.add_argument('--k', type=int, default=5); ap.add_argument('--seeds', type=int, default=2); ap.add_argument('--threads', type=int, default=2)
+ap.add_argument('--raw', action='store_true', help='오프셋 읽기(one·cls·gate·gate2·linw)에서 추가 logits 를 표준화하지 않고 그대로 쓴다')
 ap.add_argument('--train-px', type=int, default=400000); ap.add_argument('--wd', type=float, default=1e-2); ap.add_argument('--extras', default='')
 args = ap.parse_args(); torch.set_num_threads(args.threads); NC = 19
 d = np.load(args.npz, allow_pickle=False); files = [str(f) for f in d['files']]; n = len(files); nv = d['nv']; cell = [str(c) for c in d['cell']]
@@ -63,11 +64,25 @@ def fit_predict(reader, E, fold, seed):
     for f in range(args.k):
         tr = torch.from_numpy(np.where(fpx != f)[0]); te = torch.from_numpy(np.where(fpx == f)[0])
         if len(te) == 0: continue
+        if reader == 'wsel':
+            # 학습 없음: 비중 w 를 격자에서 고른다. 학습 겹의 mIoU 가 가장 높은 w(동률이면 작은 쪽)를 골라 남은 겹에 적용한다. 0 이 들어 있어 도움이 안 되면 기준 그대로다.
+            best, bw = -1.0, 0.0
+            for w in WGRID:
+                m = float(np.nanmean(ious(conf(y[tr], (B[tr] + w * E[tr]).argmax(1)))))
+                if m > best + 1e-9: best, bw = m, w
+            pred[te] = (B[te] + bw * E[te]).argmax(1); WPICK.append(bw); continue
         if len(tr) > args.train_px: tr = tr[torch.randperm(len(tr))[:args.train_px]]
         Bt, yt = B[tr], y[tr]; Et = None if E is None else E[tr]
-        if E is not None: mu, sd = Et.mean(0), Et.std(0).clamp_min(1e-4); Et = (Et - mu) / sd
+        if E is not None:
+            if args.raw and reader in ('one', 'cls', 'gate', 'gate2', 'linw', 'mix', 'mixc'): mu, sd = torch.zeros(NC), torch.ones(NC)     # 그대로(보정된 logits 의 클래스 사전 확률을 지우지 않는다)
+            else: mu, sd = Et.mean(0), Et.std(0).clamp_min(1e-4)
+            Et = (Et - mu) / sd
         mb, sb = Bt.mean(0), Bt.std(0).clamp_min(1e-4)
-        if reader == 'one': P = [nn.Parameter(torch.zeros(1))]; fwd = lambda b, e: b + P[0] * e      # 파라미터 1개: 모든 클래스가 같은 비중
+        if reader == 'mix':
+            P = [nn.Parameter(torch.ones(1)), nn.Parameter(torch.zeros(1))]; fwd = lambda b, e: P[0] * b + P[1] * e      # 파라미터 2개: 기준의 온도 s 와 추가의 비중 a
+        elif reader == 'mixc':
+            P = [nn.Parameter(torch.ones(1)), nn.Parameter(torch.zeros(NC))]; fwd = lambda b, e: P[0] * b + P[1] * e     # 기준의 온도 1개 + 클래스별 비중 19개
+        elif reader == 'one': P = [nn.Parameter(torch.zeros(1))]; fwd = lambda b, e: b + P[0] * e      # 파라미터 1개: 모든 클래스가 같은 비중
         elif reader == 'cls': P = [nn.Parameter(torch.zeros(NC))]; fwd = lambda b, e: b + P[0] * e
         elif reader == 'gate':
             # 기준이 확신 없을 때만 추가 증거를 쓴다: out = B + w(m) * a_c * z(E)_c, m = 기준 softmax 의 1등-2등 차, w = sigmoid(k*(m0-m)). 파라미터 19+2.
@@ -75,6 +90,14 @@ def fit_predict(reader, E, fold, seed):
             def fwd(b, e, P=P):
                 t = b.softmax(1).topk(2, 1).values; m = t[:, :1] - t[:, 1:2]
                 return b + torch.sigmoid(F.softplus(P[1]) * 4 * (P[2] - m)) * (P[0] * e)
+        elif reader == 'gate2':
+            # 기준이 확신 없고 추가 모델이 확신 있을 때만 따른다: w = sig(kB*(tB - mB)) * sig(kE*(mE - tE)), m = softmax 1등-2등 차. 파라미터 1 + 4.
+            P = [nn.Parameter(torch.zeros(1)), nn.Parameter(torch.tensor(2.0)), nn.Parameter(torch.tensor(0.5)), nn.Parameter(torch.tensor(2.0)), nn.Parameter(torch.tensor(0.5))]
+            def fwd(b, e, P=P):
+                tb = b.softmax(1).topk(2, 1).values; mb_ = tb[:, :1] - tb[:, 1:2]; te_ = e.softmax(1).topk(2, 1).values; me_ = te_[:, :1] - te_[:, 1:2]
+                return b + torch.sigmoid(F.softplus(P[1]) * 4 * (P[2] - mb_)) * torch.sigmoid(F.softplus(P[3]) * 4 * (me_ - P[4])) * (P[0] * e)
+        elif reader == 'linw':
+            P = [nn.Parameter(torch.zeros(NC, NC))]; fwd = lambda b, e: b + e @ P[0].T        # 편향 없는 선형
         elif reader == 'lin':
             P = [nn.Parameter(torch.zeros(NC, NC)), nn.Parameter(torch.zeros(NC))]; fwd = lambda b, e: b + e @ P[0].T + P[1]
         elif reader in ('mlpres', 'mlp'):
@@ -83,7 +106,7 @@ def fit_predict(reader, E, fold, seed):
             P = list(net.parameters())
             def fwd(b, e, net=net, res=(reader == 'mlpres')):
                 x = (b - mb) / sb if e is None else torch.cat([(b - mb) / sb, e], 1); o = net(x); return b + o if res else o
-        steps, lr, bs = (300, 0.05, 16384) if reader in ('one', 'cls', 'lin', 'gate') else (1500, 1e-3, 16384)
+        steps, lr, bs = (300, 0.05, 16384) if reader in ('one', 'cls', 'lin', 'gate', 'gate2', 'linw', 'mix', 'mixc') else (1500, 1e-3, 16384)
         op = torch.optim.AdamW(P, lr, weight_decay=args.wd); sch = torch.optim.lr_scheduler.CosineAnnealingLR(op, steps)
         for _ in range(steps):
             ix = torch.randint(len(tr), (bs,)); l = F.cross_entropy(fwd(Bt[ix], None if Et is None else Et[ix]), yt[ix]); op.zero_grad(); l.backward(); op.step(); sch.step()
@@ -102,6 +125,7 @@ def boot(pred, base_pred, nb=400, seed=0):
         ix = g.integers(0, len(recs), len(recs)); d.append(miou_c(a[ix].sum(0)) - miou_c(b[ix].sum(0)))
     return [round(float(np.std(d)), 3), round(float(np.percentile(d, 5)), 3), round(float(np.percentile(d, 95)), 3)]
 RAWP = B.argmax(1)
+WGRID = [0.0, 0.1, 0.25, 0.5, 1.0, 2.0]; WPICK = []
 R = {'n': n, 'px': int(len(y)), 'raw': summarize(B.argmax(1)), 'runs': {}}; print('raw', {k: round(v, 2) for k, v in R['raw'].items() if k != 'per_class'}, flush=True)
 FOLD = {'image': folds_image(), 'rec': folds_rec()}; t0 = time.time()
 for fk in args.folds.split(','):
@@ -113,6 +137,7 @@ for fk in args.folds.split(','):
             E = None if spec is None else extra_px(spec[1], spec[0]); ps = [fit_predict(reader, E, FOLD[fk], s) for s in range(args.seeds)]; rs = [summarize(q) for q in ps]
             m = {k: float(np.mean([r[k] for r in rs])) for k in ('all', 'day', 'night')}; m['std'] = float(np.std([r['all'] for r in rs])); m['per_class'] = np.mean([r['per_class'] for r in rs], 0).tolist()
             m['boot_sd_p5_p95'] = boot(ps[0], RAWP)
+            if reader == 'wsel': m['w_picked'] = WPICK[:args.k]; WPICK.clear()
             R['runs'][f'{fk}/{reader}/{vn}'] = m
             print(f"{fk:5s} {reader:6s} {vn:34s} {m['all']:6.2f} (Δ{m['all'] - R['raw']['all']:+.2f}) 낮 Δ{m['day'] - R['raw']['day']:+.2f} 밤 Δ{m['night'] - R['raw']['night']:+.2f} ±{m['std']:.2f} 부트 sd {m['boot_sd_p5_p95'][0]:.2f} [{m['boot_sd_p5_p95'][1]:+.2f},{m['boot_sd_p5_p95'][2]:+.2f}]  {time.time() - t0:.0f}s", flush=True)
             json.dump(R, open(args.out, 'w'), indent=1)
