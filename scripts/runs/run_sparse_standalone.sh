@@ -4,9 +4,11 @@
 #   측정: diag = 유효 차원 · 토큰 구분력 · 블록 24 토큰에 붙였을 때(M1 · M2 · M4), stack4 = 4센서 예측에 덧붙여 다시 읽기(M5), stackL = LiDAR 단독 DINOv3 예측에 덧붙여 다시 읽기(M6).
 #         ref4 = 학습 없이 먼저 잴 수 있는 참고값: 4센서 예측에 LiDAR 단독 DINOv3 모델의 예측(과 SP2_CKPT 가 있으면 같은 구조 다른 시드의 예측)을 덧붙여 다시 읽기.
 # 사용: GPU=0 MUSES=<MUSES 폴더> OUT=<결과 폴더> SP_CKPT=<4센서 단일 패스 s2 체크포인트> L2_CKPT=<LiDAR 단독 + 전용 인코더(L2) 체크포인트> \
-#       bash scripts/runs/run_sparse_standalone.sh [preflight|ref4|train|diag|stack4|stackL|all]
+#       bash scripts/runs/run_sparse_standalone.sh [preflight|ref4|train|diag|stack4|stackL|reread|all]
 #   preflight = 본 실행 전에 도구 넷을 작은 크기로 끝까지 돌려 보는 확인(수 분, all 에 포함되지 않음). 결과는 $OUT/preflight/ 에만 쓴다.
-#   STACK_ARGS="..." 는 다시 읽기 도구(ref4 · stack4 · stackL)에 그대로 덧붙는 인자다(예: STACK_ARGS="--dump <파일.npz> --gather-only").
+#   ref4 · stack4 · stackL 은 모은 화소 자료를 각각 $OUT/{ref4,stack4,stackL}_dump.npz 에도 남긴다(읽기만 다시 돌릴 수 있게).
+#   reread = 모델 없이 CPU 로 그 npz 를 다시 읽는다: REREAD_DUMP=<자료 npz> REREAD_OUT=<결과 json> (MUSES · OUT 불필요). 겹·대조·읽기 방식은 STACK_ARGS 로 바꾼다.
+#   STACK_ARGS="..." 는 다시 읽기 도구(ref4 · stack4 · stackL · reread)에 그대로 덧붙는 인자다(예: STACK_ARGS="--fold-by rec --null other_rec --readers wsel,mix,mixc" 또는 "--gather-only").
 #   SP2_CKPT=<4센서 단일 패스 다른 시드(s3) 체크포인트> 는 선택이다(같은 정보를 가진 다른 모델을 붙였을 때의 이득 = 앙상블 효과의 참고값).
 #   PAR=2 면 학습을 두 개씩 함께 돌린다(모델이 작아 한 GPU 에 여러 개가 들어간다). DRY=1 이면 명령만 출력한다. 끝난 단계는 건너뛴다.
 #   팔 C 는 HF 캐시에 timm/convnext_tiny.dinov3_lvd1689m 이 있어야 한다(없으면 그 팔만 실패로 남기고 나머지는 진행).
@@ -14,7 +16,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 STAGE="${1:-all}"
 : "${GPU:=0}" "${PY:=python}" "${PAR:=1}" "${DRY:=}" "${EPOCHS:=40}" "${WORKERS:=8}"
-: "${MUSES:?MUSES 데이터 폴더}" "${OUT:?결과 폴더}"
+[ "$STAGE" = reread ] || : "${MUSES:?MUSES 데이터 폴더}" "${OUT:?결과 폴더}"
 : "${CFG_L:=configs/amphibious-muses_l_P39_1_physaugoff_taps_screen40_A2L9singlepassSR_s2_768.yaml}"       # 데이터 설정만 읽는다(LiDAR 단독, 값 보존 축소)
 : "${L2_CFG:=configs/hinton-muses_l_P39_1_physaugoff_taps_screen40_A2L9singlepassSRinj_s2_768.yaml}"      # LiDAR 단독 DINOv3 모델(DRN-261222-02 L2)
 : "${SP_CFG:=configs/amphibious-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepass_s2_768.yaml}"  # 4센서 단일 패스 s2(DRN-261128-03)
@@ -35,7 +37,7 @@ extras() {  # 학습이 끝난 단독 모델을 "<앞말><이름>=<뒷말><경�
     if [ -n "$DRY" ] || [ -s "$d/last.pth" ]; then printf '%s\n' "$pre" "${arm}_s${seed}=${mid}${d}/last.pth"; fi
   done
 }
-[ -n "$DRY" ] || mkdir -p "$OUT/train"
+[ -n "$DRY" ] || [ "$STAGE" = reread ] || mkdir -p "$OUT/train"
 chk() {  # chk <파일> <기대 md5> <이름>
   [ -n "$DRY" ] && return 0
   local got; got=$(md5sum "$1" | cut -d' ' -f1)
@@ -71,7 +73,7 @@ if [ "$STAGE" = ref4 ] || [ "$STAGE" = all ]; then
     [ -n "$SP2_CKPT" ] && R+=(--extra "fused_other_seed=reliadino:${SP_CFG}:${SP2_CKPT}")
     say "ref4 시작"
     run "$OUT/stack_4sensor_ref.log" "$PY" tools/stack_complement.py --base-cfg "$SP_CFG" --base-ckpt "$SP_CKPT" "${R[@]}" \
-        --root "$MUSES" --out "$OUT/stack_4sensor_ref.json" ${STACK_ARGS:-} || fail=1
+        --root "$MUSES" --out "$OUT/stack_4sensor_ref.json" --dump "$OUT/ref4_dump.npz" ${STACK_ARGS:-} || fail=1
     say "ref4 끝"
   else fail=1
   fi
@@ -115,7 +117,7 @@ if [ "$STAGE" = stack4 ] || [ "$STAGE" = all ]; then
     mapfile -t E < <(extras --extra "standalone:")
     say "stack4 시작"
     run "$OUT/stack_4sensor.log" "$PY" tools/stack_complement.py --base-cfg "$SP_CFG" --base-ckpt "$SP_CKPT" "${E[@]}" \
-        --root "$MUSES" --out "$OUT/stack_4sensor.json" ${STACK_ARGS:-} || fail=1
+        --root "$MUSES" --out "$OUT/stack_4sensor.json" --dump "$OUT/stack4_dump.npz" ${STACK_ARGS:-} || fail=1
     say "stack4 끝"
   else fail=1
   fi
@@ -129,9 +131,18 @@ if [ "$STAGE" = stackL ] || [ "$STAGE" = all ]; then
     mapfile -t E < <(extras --extra "standalone:")
     say "stackL 시작"
     run "$OUT/stack_lidar.log" "$PY" tools/stack_complement.py --base-cfg "$L2_CFG" --base-ckpt "$L2_CKPT" --base-sparse-off "${E[@]}" \
-        --root "$MUSES" --out "$OUT/stack_lidar.json" ${STACK_ARGS:-} || fail=1
+        --root "$MUSES" --out "$OUT/stack_lidar.json" --dump "$OUT/stackL_dump.npz" ${STACK_ARGS:-} || fail=1
     say "stackL 끝"
   fi
+fi
+
+if [ "$STAGE" = reread ]; then
+  # 모아 둔 npz 로 읽기만 다시 돈다(모델·GPU 없이 CPU). 겹·대조·읽기 방식을 STACK_ARGS 로 바꿔 가며 쓴다.
+  : "${REREAD_DUMP:?REREAD_DUMP=<자료 npz>}" "${REREAD_OUT:?REREAD_OUT=<결과 json>}"
+  say "reread 시작 ($REREAD_DUMP → $REREAD_OUT)"
+  run "${REREAD_OUT%.json}.log" "$PY" tools/stack_complement.py --from-dump "$REREAD_DUMP" \
+      --out "$REREAD_OUT" ${STACK_ARGS:-} || fail=1
+  say "reread 끝"
 fi
 say "RUN_DONE fail=$fail"
 exit $fail

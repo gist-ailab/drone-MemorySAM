@@ -30,8 +30,9 @@ torch.set_num_threads(2)
 from semseg.models.reliadino.sparse_standalone import StandaloneSparseSeg
 from semseg.models.reliadino.sparse_inject import SparseSensorInjector
 from tools.sparse_standalone_common import (feat_stats, fit_probe, make_folds,
-                                            null_partner, cond_of, raw_tokens)
-from tools.stack_complement import run_variant
+                                            null_partner, cond_of, raw_tokens,
+                                            rec_of, paired_boot, miou_from_conf)
+from tools.stack_complement import fit_predict_reader
 
 TMP = Path('/home/jemo/.claude/jobs/f00bac8d/tmp/worker')
 FAILS = []
@@ -184,6 +185,48 @@ def s6():
     check("S6 null_partner 자기≠ · 같은 조건칸", self_free and same_cell,
           f"self_free={self_free} same_cell={same_cell}")
 
+    # ── 녹화 단위 겹·대조(by='rec' · mode='other_rec') ─────────────────────────
+    # 조건 칸마다 녹화 5~6개, 녹화마다 영상 5~7장. 파일 이름에 REC<숫자> 를 넣는다.
+    rfiles = []
+    gid = 0
+    for wi, w in enumerate(weathers):
+        for ti, t in enumerate(tods):
+            n_rec = 5 + ((wi + ti) % 2)                 # 5 또는 6
+            for ri in range(n_rec):
+                gid += 1
+                recname = f'REC{gid:04d}'
+                n_img = 5 + ((ri + wi) % 3)             # 5~7
+                for ii in range(n_img):
+                    rfiles.append(f'/d/frame_camera/val/{w}/{t}/'
+                                  f'{recname}_img_{ii:03d}_frame_camera.png')
+    rfolds = make_folds(rfiles, k=5, seed=0, by='rec')
+    # 같은 녹화는 같은 겹.
+    rec_fold = defaultdict(set)
+    for f, fo in zip(rfiles, rfolds):
+        rec_fold[rec_of(f)].add(fo)
+    same_rec_same_fold = all(len(s) == 1 for s in rec_fold.values())
+    # 조건별 겹 균형을 녹화 수 기준으로 잰다(한 녹화는 한 번만 센다).
+    per_cell_rec = defaultdict(lambda: [0] * 5)
+    seen = set()
+    for f, fo in zip(rfiles, rfolds):
+        r = rec_of(f)
+        if r in seen:
+            continue
+        seen.add(r)
+        per_cell_rec[cond_of(f)][fo] += 1
+    rec_balanced = all(max(c) - min(c) <= 1 for c in per_cell_rec.values())
+    check("S6 make_folds(by=rec) 같은 녹화 같은 겹 · 조건별 녹화수 균형 ≤1",
+          same_rec_same_fold and rec_balanced,
+          f"same_rec_same_fold={same_rec_same_fold} balanced={rec_balanced} "
+          f"recs={len(rec_fold)} n={len(rfiles)}")
+    rpart = null_partner(rfiles, seed=0, mode='other_rec')
+    other_rec_ok = all(rec_of(rfiles[rpart[i]]) != rec_of(rfiles[i]) for i in range(len(rfiles)))
+    other_tod_ok = all(cond_of(rfiles[rpart[i]])[1] == cond_of(rfiles[i])[1]
+                       for i in range(len(rfiles)))
+    check("S6 null_partner(mode=other_rec) 자기 녹화 아님 · 같은 낮/밤",
+          other_rec_ok and other_tod_ok,
+          f"other_rec={other_rec_ok} same_tod={other_tod_ok}")
+
 
 # ── S7 ───────────────────────────────────────────────────────────────────────
 def _noisy_logits(y, nc=19, scale=3.0, noise=2.0, seed=0):
@@ -192,36 +235,116 @@ def _noisy_logits(y, nc=19, scale=3.0, noise=2.0, seed=0):
     return L + torch.randn(L.shape, generator=g) * noise
 
 
+def _miou_of(pred, y):
+    conf = np.bincount((y.numpy() * 19 + pred.numpy()), minlength=19 * 19).reshape(19, 19)
+    return miou_from_conf(conf)
+
+
 def s7():
+    # 읽기 방식 wsel·mix·mixc 가 독립 정보를 담은 추가 입력에서는 이득을 내고, 다른 녹화의
+    # 정보 없는 추가에서는 이득이 새지 않는지 본다(추가 logits 를 표준화하지 않는 방식).
     g = torch.Generator().manual_seed(0)
-    n_img, per = 40, 400
+    n_img, per, n_rec = 40, 400, 8
+    imgs_per_rec = n_img // n_rec                              # 녹화당 영상 5장
     N = n_img * per
     y = torch.randint(0, 19, (N,), generator=g)
-    # 기준 정확도 0.85~0.95 가 되게 잡음을 줄인다(기준을 낮추지 않는다).
+    # 기준 정확도 ~0.9 가 되게 잡음을 잡는다(기준을 낮추지 않는다).
     base = _noisy_logits(y, scale=4.0, noise=1.2, seed=10)
     extra = _noisy_logits(y, scale=4.0, noise=1.2, seed=20)   # 독립 잡음, 정답 담김
-    # 영상 겹/조건을 모사.
     img = np.repeat(np.arange(n_img), per)
-    fold = img % 2
-    cells = np.array([f'clear_{"day" if (i % 2 == 0) else "night"}' for i in img])
-    kw = dict(folds=2, seeds=1, steps=300, batch=2048, device='cpu')
-    acc = float((base.argmax(1) == y).float().mean())
-    m_base = run_variant(base, y, fold, cells, **kw)['miou'][0]
-    m_indep = run_variant(torch.cat([base, extra], 1), y, fold, cells, **kw)['miou'][0]
-    m_copy = run_variant(torch.cat([base, base], 1), y, fold, cells, **kw)['miou'][0]
-    # @null: extra 를 영상 단위로 섞어 라벨과 어긋나게 함.
-    part = {i: (i + 1) % n_img for i in range(n_img)}
-    perm = np.concatenate([np.where(img == part[i])[0][:per] for i in range(n_img)])
+    fold_pix = (img % 2)                                      # folds 2
+    # @null: 다른 녹화의 영상에서 추가 출력을 끌어온다(장면 단서 없음).
+    part_img = (np.arange(n_img) + imgs_per_rec) % n_img      # 한 녹화만큼 밀어 다른 녹화로
+    perm = np.concatenate([np.where(img == part_img[i])[0][:per] for i in range(n_img)])
     extra_null = extra[perm]
-    m_null = run_variant(torch.cat([base, extra_null], 1), y, fold, cells, **kw)['miou'][0]
-    g_indep, g_copy, g_null = m_indep - m_base, m_copy - m_base, m_null - m_base
-    dvn = g_indep - g_null                                    # 대조를 뺀 이득
-    print(f"  base_acc={acc:.2f} m_base={m_base:.2f} | indep_gain={g_indep:+.2f} "
-          f"copy_gain={g_copy:+.2f} null_gain={g_null:+.2f} delta_vs_null={dvn:+.2f}", flush=True)
-    check("S7 독립 추가 이득≥+2", g_indep >= 2.0, f"gain={g_indep:+.2f}")
-    check("S7 사본 추가 이득≈0(|Δ|≤0.5)", abs(g_copy) <= 0.5, f"gain={g_copy:+.2f}")
-    # 정보 없는 입력에서 음의 이득(-0.94)은 유한 표본 효과 — 양의 이득이 새지 않는지만 본다.
-    check("S7 @null 양의 이득 없음(≤+0.3)", g_null <= 0.3, f"gain={g_null:+.2f}")
+    acc = float((base.argmax(1) == y).float().mean())
+    m_raw = _miou_of(base.argmax(1), y)
+    kw = dict(k=2, seed=0, train_px=0, wd=1e-2, steps=1500, batch=16384)
+    print(f"  base_acc={acc:.2f} m_raw={m_raw:.2f}", flush=True)
+    for reader in ('wsel', 'mix', 'mixc'):
+        p_indep, wp_i = fit_predict_reader(reader, base, y, extra, fold_pix, **kw)
+        p_null, wp_n = fit_predict_reader(reader, base, y, extra_null, fold_pix, **kw)
+        g_indep = _miou_of(p_indep, y) - m_raw
+        g_null = _miou_of(p_null, y) - m_raw
+        wtxt = f" w_indep={wp_i} w_null={wp_n}" if reader == 'wsel' else ''
+        print(f"  {reader:4s} indep_gain={g_indep:+.2f} null_gain={g_null:+.2f}"
+              f"{wtxt}", flush=True)
+        check(f"S7 {reader} 독립 추가 이득≥+2", g_indep >= 2.0, f"gain={g_indep:+.2f}")
+        if reader == 'wsel':
+            check("S7 wsel @null 이득 |Δ|≤0.05", abs(g_null) <= 0.05, f"gain={g_null:+.2f}")
+        else:
+            check(f"S7 {reader} @null 양의 이득 없음(≤+0.3)", g_null <= 0.3, f"gain={g_null:+.2f}")
+
+
+def s_paired_boot():
+    # 두 입력이 같으면 (0,0,0), 한쪽이 모든 묶음에서 더 좋으면 5% 값이 양수.
+    g = np.random.default_rng(0)
+    G = 8
+    a = g.integers(0, 50, (G, 19, 19)).astype(np.int64)
+    same = paired_boot(a, a, nb=200, seed=0)
+    check("S_boot 같은 입력 → (0,0,0)", same == [0.0, 0.0, 0.0], f"{same}")
+    # b 가 모든 묶음에서 대각(정답)을 더 많이 담으면 mIoU(b) > mIoU(a) 항상.
+    better = a.copy()
+    for gi in range(G):
+        for c in range(19):
+            better[gi, c, c] += 500
+    pos = paired_boot(better, a, nb=200, seed=0)
+    check("S_boot 모든 묶음에서 우세 → 5% 양수", pos[1] > 0, f"{pos}")
+
+
+# ── S9 ───────────────────────────────────────────────────────────────────────
+def s9():
+    # 작은 가짜 npz 를 만들어 stack_complement.py 를 --from-dump 로 서브프로세스 실행하고
+    # JSON 키와 STACK_DONE 을 확인한다(모델 없이 읽기 경로만).
+    TMP.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    files, cells = [], []
+    gid = 0
+    for w in ('clear', 'rain'):
+        for t in ('day', 'night'):
+            for _ri in range(2):                      # 조건 칸마다 녹화 2개
+                gid += 1
+                recname = f'REC{gid:04d}'
+                for ii in range(2):                   # 녹화마다 영상 2장
+                    files.append(f'/d/frame_camera/val/{w}/{t}/'
+                                 f'{recname}_img_{ii:02d}_frame_camera.png')
+                    cells.append(f'{w}_{t}')
+    n = len(files)
+    G, per = 49, 30
+    nv = np.full(n, per, np.int64)
+    P = int(nv.sum())
+    y = rng.integers(0, 19, P).astype(np.uint8)
+    base = rng.standard_normal((P, 19)).astype(np.float16)
+    valid_pos = np.concatenate([rng.choice(G, per, replace=False)
+                                for _ in range(n)]).astype(np.int32)
+    full = rng.standard_normal((n, G, 19)).astype(np.float16)
+    npz = TMP / 's9_dump.npz'
+    out = TMP / 's9_out.json'
+    np.savez(npz, base=base, y=y, nv=nv, valid_pos=valid_pos,
+             files=np.asarray(files), cell=np.asarray(cells),
+             fold=np.zeros(n, np.int16), partner=np.zeros(n, np.int32),
+             side=np.int32(512), px_stride=np.int32(2), full_extraA=full)
+    env = dict(os.environ)
+    env['PYTHONPATH'] = 'semseg/models/sam2:.'
+    cmd = [sys.executable, 'tools/stack_complement.py', '--from-dump', str(npz),
+           '--out', str(out), '--readers', 'wsel,mix', '--seeds', '1',
+           '--folds', '2', '--threads', '2']
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
+    tail = (r.stdout + r.stderr)[-600:]
+    done = 'STACK_DONE' in r.stdout
+    keys_ok = False
+    if out.exists():
+        j = json.load(open(out))
+        top = {'meta', 'raw', 'readers', 'raw_argmax_miou', 'complement'} <= set(j)
+        wsel = j.get('readers', {}).get('wsel', {})
+        keys_ok = (top and 'mix' in j['readers']
+                   and 'extraA' in wsel.get('variants', {})
+                   and 'extraA@null' in wsel.get('variants', {})
+                   and 'extraA' in wsel.get('delta_vs_null', {})
+                   and 'w_picked' in wsel['variants']['extraA']
+                   and 'extraA' in j['raw_argmax_miou'])
+    check("S9 --from-dump JSON 키 · STACK_DONE", done and keys_ok,
+          f"done={done} keys_ok={keys_ok}\n  tail: {tail}")
 
 
 # ── S8 ───────────────────────────────────────────────────────────────────────
@@ -274,6 +397,8 @@ def main():
     s5()
     s6()
     s7()
+    s_paired_boot()
+    s9()
     if args.root:
         s8(args.root)
     print('ALL PASS' if not FAILS else f'FAILED: {FAILS}', flush=True)

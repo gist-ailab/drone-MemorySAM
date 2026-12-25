@@ -1,15 +1,31 @@
 """[DRN-261225-01] 다시 읽기 교차 측정 — 기준 예측에 다른 모델 출력을 덧붙여 본다.
 
-기준 모델(4센서 또는 LiDAR 단독 ReliaDINO)의 logits 만으로 다시 읽은 점수와, 거기에
-추가 모델(단독 인코더 또는 다른 ReliaDINO)의 출력을 덧붙여 다시 읽은 점수의 차이를
-val 안의 영상 단위 교차 검증으로 잰다. 차이가 양이면 추가 모델이 기준 예측에 없는
-정보를 담고 있다는 뜻이다. 대조(@null)는 다른 영상의 출력을 붙여, 차원이 는 것만으로
-생기는 차이를 뺀다.
+기준 모델(4센서 또는 LiDAR 단독 ReliaDINO)의 class logits 만 다시 읽어 얻은 점수와,
+거기에 추가 모델(단독 인코더 또는 다른 ReliaDINO)의 class logits 를 덧붙여 다시 읽은
+점수의 차이를 val 안에서 잰다. 차이가 양이면 추가 모델이 기준 예측에 없는 정보를 담고
+있다는 뜻이다. 대조(@null)는 다른 녹화의 출력을 붙여, 차원이 는 것만으로 생기는 차이를
+뺀다.
 
-실행:
+읽기 방식:
+  raw    : 기준 logits 의 argmax(학습 없음, 기준값)
+  wsel   : 비중 격자에서 학습 겹 mIoU 가 가장 높은 w 를 골라 argmax(B + w*E)(학습 없음)
+  mix    : out   = s*B + a*E            (s·a 스칼라 2개)
+  mixc   : out_c = s*B_c + a_c*E_c      (s 1개 + 클래스별 비중 19개)
+  mlp    : out   = MLP([z(B), E])       (기준 logits 를 고정하지 않는 옛 방식)
+추가 logits(E)는 wsel·mix·mixc 에서 표준화하지 않고 그대로 쓴다. 클래스별 표준화는 그 모델의
+클래스 사전 확률을 지워, 같은 구조 다른 시드를 붙여도 이득을 못 잡는 결함이 있어서다. mlp 만
+기준 B 를 표준화해 넣는다. 겹은 녹화 단위(기본), 대조 짝은 다른 녹화의 영상(기본)에서 고른다.
+
+실행(모델에서 자료 모으기 + 읽기):
   PYTHONPATH=semseg/models/sam2:. python tools/stack_complement.py \
       --base-cfg <cfg> --base-ckpt <ckpt> \
       --extra sa=standalone:<last.pth> --root /mnt/SSD2/dset/MUSES --out <out.json>
+
+실행(모은 자료만 저장, 읽기는 나중에):
+  ... --dump <dump.npz> --gather-only
+
+실행(저장한 자료로 읽기만, 모델 없이 CPU 로):
+  python tools/stack_complement.py --from-dump <dump.npz> --out <out.json>
 """
 from __future__ import annotations
 
@@ -17,6 +33,7 @@ import argparse
 import copy
 import json
 import sys
+import time
 from pathlib import Path
 
 # PYTHONPATH 없이도 돌도록 저장소 루트와 sam2 를 sys.path 앞에 둔다(diag_muses_rect_eval.py 와 같은 방식).
@@ -29,39 +46,50 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import yaml
 
-from semseg.augmentations_mm import get_val_augmentation
-from semseg.datasets.muses import MUSES
-from semseg.models.reliadino.sparse_standalone import StandaloneSparseSeg
 from tools.sparse_standalone_common import (cond_of, make_folds, null_partner,
-                                            miou_from_conf, add_conf, NC_DEFAULT)
+                                            paired_boot, rec_of,
+                                            miou_from_conf, NC_DEFAULT)
 
 NC = NC_DEFAULT
 _CELLS = [f'{w}_{t}' for w in ('clear', 'fog', 'rain', 'snow') for t in ('day', 'night')]
+_READER_CHOICES = ['wsel', 'mix', 'mixc', 'mlp']
+_WGRID = [0.0, 0.1, 0.25, 0.5, 1.0, 2.0]   # wsel 비중 격자
 
 
 def parse_args():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--base-cfg', required=True)
-    ap.add_argument('--base-ckpt', required=True)
+    # 모델에서 자료를 모을 때 필요(--from-dump 면 필요 없음 → required 를 풀고 아래에서 검사).
+    ap.add_argument('--base-cfg')
+    ap.add_argument('--base-ckpt')
     ap.add_argument('--base-sparse-off', action='store_true')
+    ap.add_argument('--root')
     ap.add_argument('--extra', action='append', default=[],
-                    help='name=standalone:<last.pth> 또는 name=reliadino:<cfg>:<ckpt>[:sparse_off]')
-    ap.add_argument('--root', required=True)
+                    help='모을 때: name=standalone:<last.pth> 또는 name=reliadino:<cfg>:<ckpt>[:sparse_off]. '
+                         '--from-dump 면: 읽을 추가 모델 이름(= 뒤는 없어도 된다).')
+    ap.add_argument('--from-dump', default=None,
+                    help='모델을 읽지 않고 npz 에서 자료를 읽어 읽기만 한다(CPU).')
+    ap.add_argument('--dump', default=None,
+                    help='화소 자료를 npz 로 저장(기준 logits·라벨·겹·조건·추가 모델의 logits 격자). 도구 보정용')
+    ap.add_argument('--gather-only', action='store_true',
+                    help='다시 읽기를 건너뛰고 자료만 모은다(--dump 와 함께 쓴다)')
     ap.add_argument('--side', type=int, default=1024)
     ap.add_argument('--px-stride', type=int, default=2)
+    ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--device', default='cuda', choices=['cuda', 'cpu'])
+    # 읽기 설정.
+    ap.add_argument('--readers', default='wsel,mix,mixc',
+                    help=f'쉼표 목록, 선택지 {",".join(_READER_CHOICES)}')
+    ap.add_argument('--fold-by', default='rec', choices=['image', 'rec'])
+    ap.add_argument('--null', default='other_rec', choices=['same_cell', 'other_rec', 'shuffled'])
     ap.add_argument('--folds', type=int, default=5)
     ap.add_argument('--seeds', type=int, default=3)
-    ap.add_argument('--steps', type=int, default=3000)
-    ap.add_argument('--batch', type=int, default=16384)
-    ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--train-px', type=int, default=400000, help='겹마다 학습에 쓸 화소 수(0 이면 전부)')
+    ap.add_argument('--wd', type=float, default=1e-2)
+    ap.add_argument('--steps', type=int, default=1500, help='mlp 학습 step(mix·mixc 는 300 고정, wsel 은 학습 없음)')
+    ap.add_argument('--batch', type=int, default=16384, help='mlp 배치(mix·mixc 는 16384 고정)')
+    ap.add_argument('--threads', type=int, default=2)
     ap.add_argument('--out', required=True)
-    ap.add_argument('--dump', default=None,
-                    help='화소 자료를 npz 로 저장(기준 logits · 라벨 · 겹 · 조건 · 추가 모델의 logits 격자). 도구 보정용')
-    ap.add_argument('--gather-only', action='store_true',
-                    help='다시 읽기 학습을 건너뛰고 자료만 모은다(--dump 와 함께 쓴다)')
-    ap.add_argument('--device', default='cuda', choices=['cuda', 'cpu'])
     return ap.parse_args()
 
 
@@ -82,6 +110,7 @@ def label_grid(g: torch.Tensor, s: int) -> torch.Tensor:
 # ── 모델 로더 ────────────────────────────────────────────────────────────────
 def _load_reliadino(cfg_path, ckpt_path, device):
     import val as V
+    import yaml
     cfg = yaml.safe_load(open(cfg_path))
     cfg['MODEL']['RESUME_ENABLE'] = False
     net = V.load_model(cfg, Path(ckpt_path), device).eval()
@@ -98,91 +127,23 @@ def _reliadino_logits(net, x_list, side, sparse_off, device):
                          mode='bilinear', align_corners=False)[0]  # (19, side/4, side/4)
 
 
-def _standalone_out(model, x0, side):
+def _standalone_logits(model, x0, side):
+    """단독 모델의 class logits 만 (19, side/4, side/4) 로 돌려준다(feat 는 쓰지 않는다)."""
     out = model(x0)
     L = out['logits'].float()
     if L.shape[-2:] != (side // 4, side // 4):
         L = F.interpolate(L, size=(side // 4, side // 4), mode='bilinear', align_corners=False)
-    feat = F.interpolate(out['feat'].float(), size=(side // 4, side // 4),
-                         mode='bilinear', align_corners=False)
-    return torch.cat([L, feat], 1)[0]                             # (19+C, side/4, side/4)
+    return L[0]
 
 
 def _make_dataset(dcfg, root, side, split='val'):
+    from semseg.augmentations_mm import get_val_augmentation
+    from semseg.datasets.muses import MUSES
     dcfg = copy.deepcopy(dcfg)
     dcfg['ROOT'] = root
     proj = dcfg.get('PROJ_DIR', 'projected_to_rgb')
     tf = get_val_augmentation([side, side], dataset_cfg=dcfg)
     return MUSES(root, split, tf, dcfg['MODALS'], proj_dir=proj)
-
-
-# ── 다시 읽기 교차 검증 핵심(합성 자료로도 호출) ─────────────────────────────
-def run_variant(X, y, fold, cell, folds, seeds, steps, batch, device):
-    """특징 X(N,D) 로 라벨 y 를 영상겹 CV 로 예측해 mIoU·낮·밤·조건8·클래스별을 돌려준다."""
-    dev = torch.device(device)
-    y = y.long()
-    fold = np.asarray(fold)
-    cell = np.asarray(cell)
-    tod = np.array([c.split('_')[1] for c in cell])
-    per_seed = {'miou': [], 'day': [], 'night': [],
-                'cond8': {c: [] for c in _CELLS}, 'per_class': {j: [] for j in range(NC)}}
-    for seed in range(seeds):
-        torch.manual_seed(seed)
-        preds = torch.empty(len(y), dtype=torch.long)
-        for f in range(folds):
-            tr = torch.from_numpy(fold != f)
-            te = torch.from_numpy(fold == f)
-            if int(te.sum()) == 0:
-                continue
-            Xtr = X[tr].to(dev).float()
-            ytr = y[tr].to(dev)
-            mu = Xtr.mean(0)
-            sd = Xtr.std(0).clamp_min(1e-4)
-            net = nn.Sequential(nn.Linear(X.shape[1], 256), nn.GELU(),
-                                nn.Linear(256, NC)).to(dev)
-            op = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-2)
-            sch = torch.optim.lr_scheduler.CosineAnnealingLR(op, steps)
-            with torch.enable_grad():
-                for _ in range(steps):
-                    ix = torch.randint(len(Xtr), (min(batch, len(Xtr)),), device=dev)
-                    loss = F.cross_entropy(net((Xtr[ix] - mu) / sd), ytr[ix])
-                    op.zero_grad()
-                    loss.backward()
-                    op.step()
-                    sch.step()
-            with torch.no_grad():
-                Xte = X[te].to(dev).float()
-                p = torch.cat([net((c - mu) / sd).argmax(1) for c in Xte.split(65536)])
-            preds[te] = p.cpu()
-        # 혼동 행렬 집계.
-        def conf_of(mask):
-            c = np.zeros((NC, NC), np.int64)
-            if mask.any():
-                add_conf(c, y[mask], preds[mask])
-            return c
-        allm = np.ones(len(y), bool)
-        per_seed['miou'].append(miou_from_conf(conf_of(allm)))
-        per_seed['day'].append(miou_from_conf(conf_of(tod == 'day')))
-        per_seed['night'].append(miou_from_conf(conf_of(tod == 'night')))
-        for c in _CELLS:
-            per_seed['cond8'][c].append(miou_from_conf(conf_of(cell == c)))
-        cf = conf_of(allm)
-        for j in range(NC):
-            denom = max(1, cf[j].sum() + cf[:, j].sum() - cf[j, j])
-            per_seed['per_class'][j].append(100 * float(cf[j, j] / denom))
-
-    def ms(a):
-        return [round(float(np.mean(a)), 3), round(float(np.std(a)), 3)]
-    return {'miou': ms(per_seed['miou']), 'day': ms(per_seed['day']),
-            'night': ms(per_seed['night']),
-            'cond8': {c: ms(per_seed['cond8'][c]) for c in _CELLS},
-            'per_class': {str(j): ms(per_seed['per_class'][j]) for j in range(NC)}}
-
-
-def _delta(variant, base):
-    return {'miou': round(variant['miou'][0] - base['miou'][0], 3),
-            'day': round(variant['day'][0] - base['day'][0], 3),
-            'night': round(variant['night'][0] - base['night'][0], 3)}
 
 
 def parse_extra(spec):
@@ -197,6 +158,7 @@ def parse_extra(spec):
     raise ValueError(f"--extra kind 은 standalone·reliadino 여야 한다: {spec}")
 
 
+# ── 모델에서 자료 모으기 ─────────────────────────────────────────────────────
 @torch.no_grad()
 def gather_base(net, dcfg, args, device):
     """기준 모델을 돌려 valid 화소의 logits·라벨·조건·격자위치를 영상별로 모은다."""
@@ -227,7 +189,9 @@ def gather_base(net, dcfg, args, device):
 
 @torch.no_grad()
 def gather_extra(prov, root, side, px_stride, n, device, base_files, base_head3):
-    """추가 모델을 돌려 영상별 격자 전체 출력(Hs*Ws, dim)과 logits argmax 를 모은다."""
+    """추가 모델을 돌려 영상별 격자 class logits (Hs*Ws, 19) 를 모은다(feat 는 쓰지 않는다)."""
+    import yaml  # noqa: F401  (reliadino 로더가 안에서 쓴다)
+    from semseg.models.reliadino.sparse_standalone import StandaloneSparseSeg
     if prov['kind'] == 'standalone':
         ck = torch.load(prov['path'], map_location='cpu', weights_only=False)
         model = StandaloneSparseSeg(ck['arm'], num_classes=ck.get('num_classes', NC))
@@ -240,7 +204,7 @@ def gather_extra(prov, root, side, px_stride, n, device, base_files, base_head3)
     if [Path(f).stem for f in ds.files[:len(base_files)]] != [Path(f).stem for f in base_files]:
         raise ValueError(f"추가 모델 {prov['name']} 의 파일 목록이 기준과 다르다.")
     s = px_stride
-    full, logit_argmax = [], []
+    full = []
     for i in range(n):
         smp = ds[i]
         x = [t[None].float().to(device) for t in smp[0]]
@@ -250,156 +214,290 @@ def gather_extra(prov, root, side, px_stride, n, device, base_files, base_head3)
             if not torch.equal(yg, base_head3[i]):
                 raise ValueError(f"추가 모델 {prov['name']} 의 {i}번째 라벨이 기준과 다르다.")
         if prov['kind'] == 'standalone':
-            M = _standalone_out(model, x[0], side)
+            M = _standalone_logits(model, x[0], side)
         else:
-            L = _reliadino_logits(model, x, side, prov['sparse_off'], device)
-            M = L
-        Mg = grid_from_map(M, s).cpu()                           # (Hs*Ws, dim)
+            M = _reliadino_logits(model, x, side, prov['sparse_off'], device)
+        Mg = grid_from_map(M, s).cpu()                           # (Hs*Ws, 19)
         full.append(Mg.half())
-        logit_argmax.append(Mg[:, :NC].argmax(1))
     del model
-    return full, logit_argmax
+    return full
 
 
-def main():
-    args = parse_args()
-    if args.device == 'cpu':
-        torch.set_num_threads(4)
-    device = torch.device(args.device)
+# ── 읽기(보정) 핵심: 기준 logits 를 고정하고 작은 보정만 학습한다 ────────────
+def fit_predict_reader(reader, B, y, E, fold_pix, k=5, seed=0,
+                       train_px=400000, wd=1e-2, steps=1500, batch=16384):
+    """읽기 방식 reader 로 영상겹 교차검증 예측을 돌려준다(전부 CPU).
 
-    base_net, base_dcfg = _load_reliadino(args.base_cfg, args.base_ckpt, device)
-    base = gather_base(base_net, base_dcfg, args, device)
-    del base_net
-    n = base['n']
-    files = base['files']
-    folds = make_folds(files, k=args.folds, seed=0)
-    partner = null_partner(files, seed=0)
+    B: 기준 class logits (P,19), y: 라벨 (P,), E: 추가 모델 logits (P,19) 또는 None,
+    fold_pix: 화소별 겹 번호 (P,). 돌려주는 값은 (pred, w_picked). w_picked 는 wsel 이
+    겹마다 고른 비중 w 의 리스트(다른 방식은 빈 리스트).
 
-    # 영상별 fold·cell 을 valid 화소로 펼친다.
-    nv = [len(v) for v in base['y']]
-    y_all = torch.cat(base['y'])
-    fold_pix = np.concatenate([np.full(nv[i], folds[i]) for i in range(n)])
-    cell_pix = np.concatenate([np.full(nv[i], base['cell'][i], dtype=object) for i in range(n)]).astype(str)
-    base_feat = torch.cat([b.float() for b in base['base_valid']])
-    base_argmax = base_feat.argmax(1)
-
-    kw = dict(folds=args.folds, seeds=args.seeds, steps=args.steps,
-              batch=args.batch, device=args.device)
-    results = {}
-    raw = {'base': round(miou_from_conf(_conf(y_all, base_argmax)), 3)}
-    complement = {}
-    delta_vs_null = {}
-
-    def dump():
-        deltas = {k: _delta(results[k], results['base']) for k in results if k != 'base'}
-        out = {'n_images': n, 'px_stride': args.px_stride, 'tokens': int(len(y_all)),
-               'variants': results, 'delta': deltas, 'delta_vs_null': delta_vs_null,
-               'raw_argmax_miou': raw, 'complement': complement}
-        json.dump(out, open(args.out, 'w'), indent=1)
-        _write_md(Path(args.out).with_suffix('.md'), out)
-        return out
-
-    def record(vname, X):
-        # 변형 하나를 측정하고, mIoU 와 base 대비 차이를 한 줄 출력한 뒤 JSON 을 덮어쓴다.
-        results[vname] = run_variant(X, y_all, fold_pix, cell_pix, **kw)
-        r = results[vname]
-        if vname == 'base':
-            print(f"[VARIANT] base mIoU={r['miou'][0]:.2f} 낮={r['day'][0]:.2f} 밤={r['night'][0]:.2f}", flush=True)
-        else:
-            d = _delta(r, results['base'])
-            print(f"[VARIANT] {vname} mIoU={r['miou'][0]:.2f} (Δ{d['miou']:+.2f}) "
-                  f"낮={r['day'][0]:.2f}(Δ{d['day']:+.2f}) 밤={r['night'][0]:.2f}(Δ{d['night']:+.2f})",
-                  flush=True)
-        dump()
-
-    # [보정용 저장] 기준 logits(valid 화소) · 라벨 · 영상별 겹 · 조건 · valid 위치. 추가 모델은 아래에서 더한다.
-    dumpd = None
-    if args.dump:
-        dumpd = {'base': base_feat.half().numpy(), 'y': y_all.numpy().astype(np.uint8),
-                 'nv': np.asarray(nv, np.int64),
-                 'valid_pos': torch.cat(base['valid_pos']).numpy().astype(np.int32),
-                 'files': np.asarray([str(f) for f in files]), 'fold': np.asarray(folds, np.int16),
-                 'cell': np.asarray(base['cell']), 'partner': np.asarray(partner, np.int32),
-                 'side': np.int32(args.side), 'px_stride': np.int32(args.px_stride)}
-
-    if not args.gather_only:
-        record('base', base_feat)
-
-    extras = [parse_extra(e) for e in args.extra]
-    for prov in extras:
-        name = prov['name']
-        print(f"[VARIANT] gather extra {name}", flush=True)
-        full, logit_argmax = gather_extra(prov, args.root, args.side, args.px_stride,
-                                          n, device, files, base['label_head3'])
-        if dumpd is not None:
-            # 영상별 격자 전체의 logits 부분만 저장한다(n, 격자, 19). 대조 짝을 바꿔 가며 보정할 수 있게.
-            dumpd['full_' + name] = torch.stack([f[:, :NC] for f in full]).numpy()
-            np.savez(args.dump, **dumpd)
-            print(f"[DUMP] {name} → {args.dump}", flush=True)
-        if args.gather_only:
-            del full, logit_argmax
+    wsel  : 학습 없음. 학습 겹 전체로 비중 격자의 mIoU 를 재고 가장 높은 w(동률이면 작은
+            쪽)를 골라 남은 겹에 argmax(B + w*E) 를 적용한다(프로토타입과 같게 train-px
+            추출 전 전체 화소로 고른다).
+    mix   : out = s*B + a*E (s·a 2개), mixc: out_c = s*B_c + a_c*E_c (s 1개 + a 19개).
+            둘 다 E 를 표준화하지 않는다. AdamW(lr 0.05) 300 step·배치 16384.
+    mlp   : MLP([z(B), E]). B 는 학습 겹 통계로 표준화. AdamW(1e-3) steps·batch.
+    """
+    torch.manual_seed(seed)
+    fold_pix = np.asarray(fold_pix)
+    pred = torch.empty(len(y), dtype=torch.long)
+    w_picked = []
+    for f in range(k):
+        tr = torch.from_numpy(np.where(fold_pix != f)[0])
+        te = torch.from_numpy(np.where(fold_pix == f)[0])
+        if len(te) == 0:
             continue
-        # base+name: 같은 영상의 추가 출력을 valid 위치에서 뽑아 붙인다.
-        extra_same = torch.cat([full[i][base['valid_pos'][i]].float() for i in range(n)])
-        extra_null = torch.cat([full[partner[i]][base['valid_pos'][i]].float() for i in range(n)])
-        extra_argmax = torch.cat([logit_argmax[i][base['valid_pos'][i]] for i in range(n)])
+        if reader == 'wsel':
+            # 학습 겹 전체로 고른다(train-px 추출 전). 0 이 들어 있어 도움이 안 되면 기준 그대로.
+            best, bw = -1.0, 0.0
+            for w in _WGRID:
+                mm = float(np.nanmean(_ious(_confmat(y[tr], (B[tr] + w * E[tr]).argmax(1)))))
+                if mm > best + 1e-9:
+                    best, bw = mm, w
+            pred[te] = (B[te] + bw * E[te]).argmax(1)
+            w_picked.append(bw)
+            continue
+        if train_px and len(tr) > train_px:
+            tr = tr[torch.randperm(len(tr))[:train_px]]
+        Bt, yt = B[tr], y[tr]
+        Et = None if E is None else E[tr]
+        if E is not None:
+            if reader in ('mix', 'mixc'):
+                mu, sd = torch.zeros(NC), torch.ones(NC)   # 표준화 안 함(클래스 사전확률 보존)
+            else:
+                mu, sd = Et.mean(0), Et.std(0).clamp_min(1e-4)
+            Et = (Et - mu) / sd
+        mb, sb = Bt.mean(0), Bt.std(0).clamp_min(1e-4)
+        if reader == 'mix':
+            # 기준의 온도 s 와 추가의 비중 a.
+            P = [nn.Parameter(torch.ones(1)), nn.Parameter(torch.zeros(1))]
+            fwd = lambda b, e: P[0] * b + P[1] * e
+        elif reader == 'mixc':
+            # 기준의 온도 1개 + 클래스별 비중 19개.
+            P = [nn.Parameter(torch.ones(1)), nn.Parameter(torch.zeros(NC))]
+            fwd = lambda b, e: P[0] * b + P[1] * e
+        elif reader == 'mlp':
+            din = NC + (0 if E is None else NC)
+            net = nn.Sequential(nn.Linear(din, 256), nn.GELU(), nn.Linear(256, NC))
+            P = list(net.parameters())
 
-        record(f'base+{name}', torch.cat([base_feat, extra_same], 1))
-        record(f'base+{name}@null', torch.cat([base_feat, extra_null], 1))
+            def fwd(b, e, net=net, mb=mb, sb=sb):
+                x = (b - mb) / sb if e is None else torch.cat([(b - mb) / sb, e], 1)
+                return net(x)
+        else:
+            raise ValueError(f"읽기 방식: {reader}(선택지 {_READER_CHOICES})")
+        st, lr, bs = ((300, 0.05, 16384) if reader in ('mix', 'mixc')
+                      else (steps, 1e-3, batch))
+        op = torch.optim.AdamW(P, lr, weight_decay=wd)
+        sch = torch.optim.lr_scheduler.CosineAnnealingLR(op, st)
+        for _ in range(st):
+            ix = torch.randint(len(tr), (bs,))
+            loss = F.cross_entropy(fwd(Bt[ix], None if Et is None else Et[ix]), yt[ix])
+            op.zero_grad()
+            loss.backward()
+            op.step()
+            sch.step()
+        with torch.no_grad():
+            Ee = None if E is None else (E[te] - mu) / sd
+            chunks = []
+            for i in range(0, len(te), 262144):
+                b = B[te][i:i + 262144]
+                e = None if Ee is None else Ee[i:i + 262144]
+                chunks.append(fwd(b, e).argmax(1))
+            pred[te] = torch.cat(chunks)
+    return pred, w_picked
 
-        # 대조를 뺀 이득 = (base+name 의 delta) - (base+name@null 의 delta). 판정에 쓴다.
-        d_same = _delta(results[f'base+{name}'], results['base'])
-        d_null = _delta(results[f'base+{name}@null'], results['base'])
-        dvn = {k: round(d_same[k] - d_null[k], 3) for k in ('miou', 'day', 'night')}
-        delta_vs_null[name] = dvn
-        print(f"[DELTA_VS_NULL] {name} 전체={dvn['miou']:+.2f} 낮={dvn['day']:+.2f} 밤={dvn['night']:+.2f}",
-              flush=True)
 
-        raw[name] = round(miou_from_conf(_conf(y_all, extra_argmax)), 3)
-        bw = (base_argmax != y_all)
+def _ious(c):
+    return np.array([c[i, i] / max(1, c[i].sum() + c[:, i].sum() - c[i, i])
+                     for i in range(NC)]) * 100
+
+
+def _confmat(yy, pp):
+    return np.bincount((yy.numpy() * NC + pp.numpy()), minlength=NC * NC).reshape(NC, NC)
+
+
+def read_calibrate(*, base, y, nv, valid_pos, files, cell, full, side, px_stride, args):
+    """모은 자료로 읽기 방식마다 변형을 재고 JSON·md 를 쓴다. gather·from-dump 공용."""
+    torch.set_num_threads(args.threads)
+    B = torch.as_tensor(np.asarray(base), dtype=torch.float32)
+    y = torch.as_tensor(np.asarray(y), dtype=torch.long)
+    vp = torch.as_tensor(np.asarray(valid_pos), dtype=torch.long)
+    nv = np.asarray(nv, dtype=np.int64)
+    n = len(files)
+    off = np.concatenate([[0], np.cumsum(nv)])
+    img = np.repeat(np.arange(n), nv)
+    cell = [str(c) for c in cell]
+    tod = np.array([c.split('_')[1] for c in cell])
+    cell_pix = np.array(cell)[img]
+    rec = [rec_of(f) for f in files]
+    recs = sorted(set(rec))
+    ridx = {r: i for i, r in enumerate(recs)}
+    rid = np.array([ridx[r] for r in rec])
+    rpx = torch.as_tensor(rid[img], dtype=torch.long)
+
+    fold_img = np.asarray(make_folds(files, k=args.folds, seed=0, by=args.fold_by))
+    fold_pix = fold_img[img]
+    partner = null_partner(files, seed=0,
+                           mode='same_cell' if args.null == 'same_cell' else 'other_rec')
+
+    names = sorted(full.keys())
+    print(f"영상 {n} 화소 {len(y)} 녹화 {len(recs)} 추가 {names} "
+          f"fold_by={args.fold_by} null={args.null}", flush=True)
+
+    def extra_px(name, use_partner, shuffle_pos):
+        Fz = torch.as_tensor(np.asarray(full[name]), dtype=torch.float32)   # (n,G,19)
+        src = partner if use_partner else list(range(n))
+        out = []
+        gg = torch.Generator().manual_seed(0)
+        for i in range(n):
+            pos = vp[off[i]:off[i + 1]]
+            if shuffle_pos:
+                pos = pos[torch.randperm(len(pos), generator=gg)]
+            out.append(Fz[src[i]][pos])
+        return torch.cat(out)
+
+    def summarize(pred):
+        r = {}
+        for kk, mk in (('all', np.ones(len(y), bool)),
+                       ('day', tod[img] == 'day'), ('night', tod[img] == 'night')):
+            mkt = torch.from_numpy(mk)
+            r[kk] = float(np.nanmean(_ious(_confmat(y[mkt], pred[mkt])))) if mk.any() else float('nan')
+        r['per_class'] = _ious(_confmat(y, pred)).tolist()
+        c8 = {}
+        for c in _CELLS:
+            mk = (cell_pix == c)
+            mkt = torch.from_numpy(mk)
+            c8[c] = float(np.nanmean(_ious(_confmat(y[mkt], pred[mkt])))) if mk.any() else float('nan')
+        r['cond8'] = c8
+        return r
+
+    def conf_rec(pred):
+        return np.bincount((rpx * NC * NC + y * NC + pred).numpy(),
+                           minlength=len(recs) * NC * NC).reshape(len(recs), NC, NC)
+
+    RAWP = B.argmax(1)
+    raw = summarize(RAWP)
+    raw_conf_rec = conf_rec(RAWP)
+
+    # 원본 argmax mIoU · 보완도(기준 대비).
+    raw_argmax_miou = {'base': round(raw['all'], 3)}
+    complement = {}
+    base_argmax = RAWP
+    for name in names:
+        ea = extra_px(name, False, False).argmax(1)
+        raw_argmax_miou[name] = round(float(np.nanmean(_ious(_confmat(y, ea)))), 3)
+        bw = (base_argmax != y)
         bc = ~bw
-        ew_right = (extra_argmax == y_all)
+        er = (ea == y)
         complement[name] = {
-            'base_wrong_extra_right': round(float((bw & ew_right).sum() / max(1, int(bw.sum()))), 4),
-            'base_right_extra_wrong': round(float((bc & ~ew_right).sum() / max(1, int(bc.sum()))), 4),
+            'base_wrong_extra_right': round(float((bw & er).sum() / max(1, int(bw.sum()))), 4),
+            'base_right_extra_wrong': round(float((bc & ~er).sum() / max(1, int(bc.sum()))), 4),
         }
-        dump()
-        del full, logit_argmax, extra_same, extra_null
 
-    if dumpd is not None:
-        np.savez(args.dump, **dumpd)
-    if not args.gather_only:
-        dump()
+    meta = {'n_images': n, 'px': int(len(y)), 'fold_by': args.fold_by, 'null': args.null,
+            'readers': args.readers, 'seeds': args.seeds, 'train_px': args.train_px,
+            'wd': args.wd, 'side': int(side), 'px_stride': int(px_stride)}
+    readers_out = {}
+    result = {'meta': meta, 'raw': raw, 'readers': readers_out,
+              'raw_argmax_miou': raw_argmax_miou, 'complement': complement}
+
+    def write():
+        json.dump(result, open(args.out, 'w'), indent=1)
+        _write_md(Path(args.out).with_suffix('.md'), result)
+
+    write()
+    t0 = time.time()
+    for reader in args.readers.split(','):
+        if reader not in _READER_CHOICES:
+            raise ValueError(f"읽기 방식: {reader}(선택지 {_READER_CHOICES})")
+        ro = {'variants': {}, 'delta_raw': {}, 'delta_vs_null': {}}
+        if reader == 'mlp':
+            ro['delta_base'] = {}
+        readers_out[reader] = ro
+        variants = [('base', None)] if reader == 'mlp' else []
+        for name in names:
+            variants += [(name, (name, 'same')), (f'{name}@null', (name, 'null'))]
+        for vn, spec in variants:
+            if spec is None:
+                E = None
+            elif spec[1] == 'same':
+                E = extra_px(spec[0], False, False)
+            else:
+                E = extra_px(spec[0], True, args.null == 'shuffled')
+            fp = [fit_predict_reader(reader, B, y, E, fold_pix, k=args.folds, seed=s,
+                                     train_px=args.train_px, wd=args.wd,
+                                     steps=args.steps, batch=args.batch)
+                  for s in range(args.seeds)]
+            ps = [p for p, _ in fp]
+            rs = [summarize(p) for p in ps]
+            m = {kk: float(np.mean([r[kk] for r in rs])) for kk in ('all', 'day', 'night')}
+            m['std'] = float(np.std([r['all'] for r in rs]))
+            m['per_class'] = np.mean([r['per_class'] for r in rs], 0).tolist()
+            m['cond8'] = {}
+            for c in _CELLS:
+                vals = [r['cond8'][c] for r in rs]
+                m['cond8'][c] = (float(np.nanmean(vals))
+                                 if any(np.isfinite(v) for v in vals) else float('nan'))
+            m['boot'] = paired_boot(conf_rec(ps[0]), raw_conf_rec)
+            if reader == 'wsel':
+                # wsel 은 시드 무관(학습 없음)이라 시드 0 의 겹별 w 를 남긴다.
+                m['w_picked'] = [float(w) for w in fp[0][1]]
+            ro['variants'][vn] = m
+            dr = {kk: round(m[kk] - raw[kk], 3) for kk in ('all', 'day', 'night')}
+            ro['delta_raw'][vn] = dr
+            wtxt = f" w={m['w_picked']}" if 'w_picked' in m else ''
+            print(f"{reader:6s} {vn:22s} {m['all']:6.2f} (Δ{dr['all']:+.2f}) "
+                  f"낮 Δ{dr['day']:+.2f} 밤 Δ{dr['night']:+.2f} ±{m['std']:.2f} "
+                  f"부트 [{m['boot'][1]:+.2f},{m['boot'][2]:+.2f}]{wtxt}  {time.time() - t0:.0f}s",
+                  flush=True)
+            write()
+        for name in names:
+            if name in ro['delta_raw'] and f'{name}@null' in ro['delta_raw']:
+                ds, dn = ro['delta_raw'][name], ro['delta_raw'][f'{name}@null']
+                ro['delta_vs_null'][name] = {kk: round(ds[kk] - dn[kk], 3)
+                                             for kk in ('all', 'day', 'night')}
+                print(f"[DELTA_VS_NULL] {reader} {name} "
+                      f"전체={ro['delta_vs_null'][name]['all']:+.2f} "
+                      f"낮={ro['delta_vs_null'][name]['day']:+.2f} "
+                      f"밤={ro['delta_vs_null'][name]['night']:+.2f}", flush=True)
+        if reader == 'mlp' and 'base' in ro['variants']:
+            bv = ro['variants']['base']
+            for name in names:
+                if name in ro['variants']:
+                    nvv = ro['variants'][name]
+                    ro['delta_base'][name] = {kk: round(nvv[kk] - bv[kk], 3)
+                                              for kk in ('all', 'day', 'night')}
+        write()
     print('STACK_DONE', flush=True)
-
-
-def _conf(y, p):
-    c = np.zeros((NC, NC), np.int64)
-    add_conf(c, y, p)
-    return c
+    return result
 
 
 def _write_md(path, out):
-    dvn_all = out.get('delta_vs_null', {})
-    lines = [f"# stack_complement — n={out['n_images']} px_stride={out['px_stride']} "
-             f"tokens={out['tokens']}", '',
-             '| 변형 | mIoU | 낮 | 밤 | Δ전체 | Δ낮 | Δ밤 | 대조를 뺀 이득(전체/낮/밤) |',
-             '|---|---|---|---|---|---|---|---|']
-    for name, r in out['variants'].items():
-        d = out['delta'].get(name, {})
-        # 대조를 뺀 이득은 base+<name>(@null 아님) 행에만 채운다.
-        dvn_cell = ''
-        if name.startswith('base+') and not name.endswith('@null'):
-            key = name[len('base+'):]
-            if key in dvn_all:
-                v = dvn_all[key]
-                dvn_cell = f"{v['miou']:+.2f}/{v['day']:+.2f}/{v['night']:+.2f}"
-        lines.append(f"| {name} | {r['miou'][0]:.2f}±{r['miou'][1]:.2f} | "
-                     f"{r['day'][0]:.2f} | {r['night'][0]:.2f} | "
-                     f"{d.get('miou', 0):+.2f} | {d.get('day', 0):+.2f} | {d.get('night', 0):+.2f} | "
-                     f"{dvn_cell} |")
-    lines += ['', '## 원본 argmax mIoU(다시 읽지 않음)',
-              '| 모델 | mIoU |', '|---|---|']
+    meta = out['meta']
+    raw = out['raw']
+    lines = [f"# stack_complement — n={meta['n_images']} px={meta['px']} "
+             f"fold_by={meta['fold_by']} null={meta['null']} seeds={meta['seeds']} "
+             f"train_px={meta['train_px']} wd={meta['wd']} side={meta['side']} px_stride={meta['px_stride']}",
+             '',
+             f"raw argmax: 전체 {raw['all']:.2f} / 낮 {raw['day']:.2f} / 밤 {raw['night']:.2f}", '']
+    for reader, ro in out['readers'].items():
+        lines.append(f"## {reader}")
+        lines.append('| 변형 | mIoU | Δ전체 | Δ낮 | Δ밤 | 부트 5%~95% | 대조를 뺀 이득(전체/낮/밤) |')
+        lines.append('|---|---|---|---|---|---|---|')
+        for vn, m in ro['variants'].items():
+            dr = ro['delta_raw'].get(vn, {})
+            boot = m.get('boot', [0, 0, 0])
+            dvn = ''
+            if vn in ro.get('delta_vs_null', {}):
+                v = ro['delta_vs_null'][vn]
+                dvn = f"{v['all']:+.2f}/{v['day']:+.2f}/{v['night']:+.2f}"
+            lines.append(f"| {vn} | {m['all']:.2f}±{m['std']:.2f} | {dr.get('all', 0):+.2f} | "
+                         f"{dr.get('day', 0):+.2f} | {dr.get('night', 0):+.2f} | "
+                         f"[{boot[1]:+.2f},{boot[2]:+.2f}] | {dvn} |")
+        lines.append('')
+    lines += ['## 원본 argmax mIoU(다시 읽지 않음)', '| 모델 | mIoU |', '|---|---|']
     for k, v in out['raw_argmax_miou'].items():
         lines.append(f"| {k} | {v:.2f} |")
     lines += ['', '## 보완도(기준 대비)',
@@ -407,6 +505,96 @@ def _write_md(path, out):
     for k, v in out['complement'].items():
         lines.append(f"| {k} | {v['base_wrong_extra_right']:.3f} | {v['base_right_extra_wrong']:.3f} |")
     path.write_text('\n'.join(lines) + '\n')
+
+
+# ── 입력 경로: 모델에서 모으기 / npz 에서 읽기 ───────────────────────────────
+def run_gather(args):
+    device = torch.device(args.device)
+    base_net, base_dcfg = _load_reliadino(args.base_cfg, args.base_ckpt, device)
+    base = gather_base(base_net, base_dcfg, args, device)
+    del base_net
+    n = base['n']
+    files = base['files']
+
+    nv = [len(v) for v in base['y']]
+    y_all = torch.cat(base['y'])
+    base_feat = torch.cat([b.float() for b in base['base_valid']])
+    valid_pos = torch.cat(base['valid_pos'])
+
+    # 겹·대조는 보정에서 recompute 하지만, 참고용으로 기본 설정의 값을 dump 에 함께 남긴다.
+    folds0 = make_folds(files, k=args.folds, seed=0, by=args.fold_by)
+    partner0 = null_partner(files, seed=0,
+                            mode='same_cell' if args.null == 'same_cell' else 'other_rec')
+
+    dumpd = None
+    if args.dump:
+        dumpd = {'base': base_feat.half().numpy(), 'y': y_all.numpy().astype(np.uint8),
+                 'nv': np.asarray(nv, np.int64),
+                 'valid_pos': valid_pos.numpy().astype(np.int32),
+                 'files': np.asarray([str(f) for f in files]),
+                 'fold': np.asarray(folds0, np.int16),
+                 'cell': np.asarray(base['cell']),
+                 'partner': np.asarray(partner0, np.int32),
+                 'side': np.int32(args.side), 'px_stride': np.int32(args.px_stride)}
+
+    full = {}
+    for prov in [parse_extra(e) for e in args.extra]:
+        name = prov['name']
+        print(f"[GATHER] 추가 모델 {name}", flush=True)
+        fl = gather_extra(prov, args.root, args.side, args.px_stride,
+                          n, device, files, base['label_head3'])
+        full[name] = torch.stack(fl).numpy()                      # (n, G, 19)
+        if dumpd is not None:
+            dumpd['full_' + name] = full[name]
+            np.savez(args.dump, **dumpd)
+            print(f"[DUMP] {name} → {args.dump}", flush=True)
+        del fl
+
+    if dumpd is not None:
+        np.savez(args.dump, **dumpd)
+        print(f"[DUMP] 저장 완료 → {args.dump}", flush=True)
+
+    if args.gather_only:
+        print('GATHER_ONLY_DONE', flush=True)
+        return
+    read_calibrate(base=base_feat.half().numpy(), y=y_all.numpy().astype(np.uint8),
+                   nv=nv, valid_pos=valid_pos.numpy().astype(np.int32),
+                   files=files, cell=base['cell'], full={k: v for k, v in full.items()},
+                   side=args.side, px_stride=args.px_stride, args=args)
+
+
+def run_from_dump(args):
+    d = np.load(args.from_dump, allow_pickle=False)
+    files = [str(f) for f in d['files']]
+    cell = [str(c) for c in d['cell']]
+    side = int(d['side']) if 'side' in d.files else args.side
+    px_stride = int(d['px_stride']) if 'px_stride' in d.files else args.px_stride
+    all_names = [k[5:] for k in d.files if k.startswith('full_')]
+    if args.extra:
+        want = {e.split('=')[0] for e in args.extra}
+        names = [nm for nm in all_names if nm in want]
+        missing = want - set(names)
+        if missing:
+            raise ValueError(f"--from-dump 에 없는 추가 모델: {sorted(missing)} "
+                             f"(있는 것: {all_names})")
+    else:
+        names = all_names
+    full = {nm: d['full_' + nm] for nm in names}
+    read_calibrate(base=d['base'], y=d['y'], nv=d['nv'], valid_pos=d['valid_pos'],
+                   files=files, cell=cell, full=full, side=side, px_stride=px_stride, args=args)
+
+
+def main():
+    args = parse_args()
+    if args.from_dump:
+        run_from_dump(args)
+        return
+    missing = [flag for flag, val in (('--base-cfg', args.base_cfg),
+                                      ('--base-ckpt', args.base_ckpt),
+                                      ('--root', args.root)) if not val]
+    if missing:
+        raise SystemExit(f"모델에서 자료를 모으려면 {missing} 가 필요하다(또는 --from-dump 를 써라).")
+    run_gather(args)
 
 
 if __name__ == '__main__':
