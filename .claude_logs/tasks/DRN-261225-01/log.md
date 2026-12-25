@@ -86,7 +86,7 @@
 - 코드를 읽어 확인한 것: 학습 도구에 `--lr` · `--warmup-epochs` · `--clip` 인자가 이미 있어 코드 변경이 없다(`tools/train_sparse_standalone.py:52-55`). 팔 B · C 의 머리는 ConvNeXt 단 출력을 정규화 없이 받는다(`semseg/models/reliadino/sparse_standalone.py` 의 forward).
 - 진행 중인 B 둘째 시드는 발산한 채 돌고 있다. 멈추려면 user 동의가 필요해 그대로 두었다.
 
-## 2026-12-25 22:35 팔 B 학습 로그 확인, B-stab 예약 (method)
+## 2026-12-25 22:20 팔 B 학습 로그 확인, B-stab 예약 (method)
 
 - manager 가 B-stab 과 이후 측정을 예약했다: 지금 도는 B 둘째 시드와 C 첫 시드가 끝나면 C 둘째 시드와 함께 돈다(셋을 함께 돌리기에는 GPU 메모리가 빠듯하다: 21.2 / 32.6GB, 다른 평가 작업 포함). 설정은 요청대로이고 `--workers` 만 다른 팔과 같은 6 이다(요청서의 8 은 실행 묶음의 기본값을 옮겨 적은 것이다. 다른 팔과 같은 6 이 맞다). 순서는 연쇄 · B-stab 완료 → diag_Bstab → stack4 → stackL.
 - B 두 시드의 학습 로그를 받아 수치를 확인했다(허브 `/mnt/SSD2/sparse_standalone_20261225/B_s20260902.log` · `B_s20260821.log`, 둘째는 22:16 까지의 사본).
