@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>희소 센서 실험 정리 12-24~25</title>
+<meta name="claude:search" content="멀티센서 분할 모델에서 LiDAR 같은 희소 센서를 더 잘 읽게 하는 수정이 점수를 올리는지 확인한 이틀치 실험을 정리한 보고 페이지입니다. 막대 그림과 표로 결과를 보여 주고, 실제 영상 위에서 모델의 예측과 내부 특징을 나란히 견줄 수 있습니다. 실험 요약, 연구 노트, 결과 리포트에 해당합니다.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="design-source" content="astra@1.14.0">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap">
+<style>
+/*__ASTRA_CSS__*/
+:root{
+  --who-both:#d4d8dd; --who-base:#2b659b; --who-lidar:#ffaf3d; --who-none:#292a2d;
+  --font:'Roboto','Noto Sans KR',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --mono:'Roboto Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--ld-bg);color:var(--ld-fg);font-family:var(--font);font-size:16px;line-height:1.65;-webkit-text-size-adjust:100%}
+.wrap{max-width:70rem;margin:0 auto;padding-block:var(--ld-space-8);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:clamp(1.55rem,3.6vw,2.2rem);line-height:1.25;margin:0 0 var(--ld-space-5);font-weight:700;letter-spacing:-0.01em}
+h2{font-size:1.4rem;line-height:1.3;margin:0 0 var(--ld-space-5);font-weight:700}
+h3{font-size:1.08rem;margin:var(--ld-space-7) 0 var(--ld-space-4);font-weight:700}
+h4{font-size:0.98rem;margin:0 0 var(--ld-space-4);font-weight:500}
+p{margin:0 0 var(--ld-space-5)}
+ul{margin:0 0 var(--ld-space-5);padding-left:1.2rem}
+li{margin-bottom:var(--ld-space-3)}
+a{color:var(--ld-accent)}
+.eyebrow{font-family:var(--mono);font-size:0.8rem;color:var(--ld-fg-muted);letter-spacing:0.04em;margin-bottom:var(--ld-space-4)}
+.lede{font-size:1.08rem;max-width:52rem}
+.muted,.note{color:var(--ld-fg-muted)}
+.note{font-size:0.88rem;margin-top:var(--ld-space-4)}
+header.top{padding-bottom:var(--ld-space-7);border-bottom:1px solid var(--ld-border)}
+section{padding-block:var(--ld-space-8);border-bottom:1px solid color-mix(in srgb,var(--ld-border) 45%,transparent)}
+section:last-of-type{border-bottom:0}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14.5rem),1fr));gap:var(--ld-space-5);margin-top:var(--ld-space-7)}
+.stat{min-width:0;background:var(--ld-surface);border-radius:var(--ld-radius-sm);padding:var(--ld-space-6)}
+.stat b{display:block;font-family:var(--mono);font-size:1.55rem;line-height:1.2;font-weight:500;color:var(--ld-accent)}
+.stat span{display:block;font-size:0.9rem;margin-top:var(--ld-space-3)}
+.stat small{display:block;font-size:0.8rem;color:var(--ld-fg-muted);margin-top:var(--ld-space-2)}
+.panel{background:var(--ld-surface);border-radius:var(--ld-radius-sm);padding:var(--ld-space-6);margin-block:var(--ld-space-6);min-width:0}
+.panel>h3:first-child,.panel>h4:first-child{margin-top:0}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:var(--ld-space-6)}
+.cols>*{min-width:0}
+/* 흐름 그림 */
+.flow{display:flex;flex-wrap:wrap;gap:var(--ld-space-4);align-items:stretch;margin-block:var(--ld-space-5)}
+.flow .step{flex:1 1 9rem;min-width:0;background:var(--ld-bg);border:1px solid var(--ld-border);border-radius:var(--ld-radius-sm);padding:var(--ld-space-5);font-size:0.9rem;position:relative}
+.flow .step b{display:block;font-size:0.92rem}
+.flow .step em{display:inline-block;margin-top:var(--ld-space-3);font-style:normal;font-size:0.78rem;font-family:var(--mono);color:var(--ld-accent-fg);background:var(--ld-accent);border-radius:var(--ld-radius-sm);padding:0 var(--ld-space-4)}
+/* 표 */
+.table-wrap{max-width:100%;overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:0.9rem}
+th,td{text-align:left;padding:var(--ld-space-4) var(--ld-space-5);border-bottom:1px solid color-mix(in srgb,var(--ld-border) 40%,transparent);vertical-align:top}
+th{font-weight:500;color:var(--ld-fg-muted);font-size:0.82rem;white-space:nowrap}
+td.n,th.n{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.hl td{font-weight:700}
+.tag{display:inline-block;font-size:0.76rem;font-family:var(--mono);color:var(--ld-fg-muted);border:1px solid color-mix(in srgb,var(--ld-border) 60%,transparent);border-radius:var(--ld-radius-sm);padding:0 var(--ld-space-4);margin-left:var(--ld-space-3);white-space:nowrap}
+/* 막대 그림 */
+.chart{margin-block:var(--ld-space-5)}
+.chart-title{font-size:0.9rem;font-weight:500;margin-bottom:var(--ld-space-4)}
+.bar-row{display:grid;grid-template-columns:minmax(7.5rem,15rem) minmax(0,1fr);gap:var(--ld-space-5);align-items:center;padding-block:3px}
+.bar-label{font-size:0.86rem;line-height:1.3;min-width:0}
+.bar-label small{display:block;color:var(--ld-fg-muted);font-size:0.76rem}
+.bar-track{position:relative;height:1.5rem;min-width:0}
+.bar-zero{position:absolute;top:-3px;bottom:-3px;width:1px;background:var(--ld-fg-muted)}
+.bar-band{position:absolute;top:-3px;bottom:-3px;background:color-mix(in srgb,var(--ld-fg-muted) 16%,transparent)}
+.bar-fill{position:absolute;top:3px;bottom:3px;border-radius:2px;background:var(--ld-cat-1)}
+.bar-fill.c2{background:var(--ld-cat-2)}.bar-fill.c3{background:var(--ld-cat-8)}.bar-fill.c4{background:var(--ld-cat-4)}
+.bar-val{position:absolute;top:0;bottom:0;display:flex;align-items:center;font-family:var(--mono);font-size:0.8rem;white-space:nowrap;padding-inline:6px}
+.bar-val em{font-style:normal;color:var(--ld-fg-muted);margin-left:6px}
+.bar-group{font-size:0.8rem;color:var(--ld-fg-muted);margin-top:var(--ld-space-5);font-weight:500}
+.legend{display:flex;flex-wrap:wrap;gap:var(--ld-space-4) var(--ld-space-6);font-size:0.8rem;color:var(--ld-fg-muted);margin-block:var(--ld-space-4)}
+.legend i,.chip i{display:inline-block;width:0.8rem;height:0.8rem;border-radius:2px;margin-right:6px;vertical-align:-1px;border:1px solid color-mix(in srgb,var(--ld-fg-muted) 35%,transparent)}
+.legend .k1{background:var(--ld-cat-1)}.legend .k2{background:var(--ld-cat-2)}.legend .k3{background:var(--ld-cat-8)}
+.chips{display:flex;flex-wrap:wrap;gap:var(--ld-space-3) var(--ld-space-5);font-size:0.76rem;color:var(--ld-fg-muted);font-family:var(--mono)}
+/* 아령 그림 */
+.db-track{position:relative;height:1.7rem}
+.db-line{position:absolute;top:50%;height:2px;background:var(--ld-fg-muted);transform:translateY(-50%)}
+.db-dot{position:absolute;top:50%;width:0.75rem;height:0.75rem;border-radius:50%;transform:translate(-50%,-50%);background:var(--ld-cat-2)}
+.db-dot.b{background:var(--ld-cat-1)}
+.db-txt{position:absolute;top:50%;transform:translateY(-50%);font-family:var(--mono);font-size:0.78rem;white-space:nowrap}
+/* 쌓은 막대 */
+.stack{display:flex;height:1.5rem;border-radius:2px;overflow:hidden;border:1px solid color-mix(in srgb,var(--ld-fg-muted) 35%,transparent)}
+.stack span{display:block;height:100%}
+/* 영상 */
+.example{margin-block:var(--ld-space-7)}
+.shots{display:grid;gap:var(--ld-space-4)}
+.shots.five{grid-template-columns:repeat(5,minmax(0,1fr))}
+.shots.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.shot{margin:0;min-width:0}
+.shot img{display:block;width:100%;height:auto;border-radius:2px;background:#14181e;image-rendering:auto}
+.shot figcaption{font-size:0.78rem;line-height:1.35;margin-top:var(--ld-space-3)}
+.shot figcaption span{color:var(--ld-fg-muted);font-family:var(--mono);font-size:0.72rem}
+.lc svg{display:block;width:100%;height:auto}
+.lc .g{stroke:color-mix(in srgb,var(--ld-fg-muted) 28%,transparent);stroke-width:1}
+.lc .inj{stroke:var(--ld-fg-muted);stroke-width:1;stroke-dasharray:3 4;opacity:.6}
+.lc .ax{fill:var(--ld-fg-muted);font-size:11px;font-family:var(--mono)}
+.lc .lb{fill:var(--ld-fg);font-size:12px;font-family:var(--mono)}
+.lc .ln{fill:none;stroke-width:2.2;stroke-linejoin:round}
+.lc .k0{stroke:var(--ld-cat-1)}.lc .k1{stroke:var(--ld-cat-2)}.lc .k2{stroke:var(--ld-cat-8)}
+.lc circle.k0{fill:var(--ld-cat-1)}.lc circle.k1{fill:var(--ld-cat-2)}.lc circle.k2{fill:var(--ld-cat-8)}
+.todo{font-family:var(--mono);font-size:0.84rem}
+table.wide{min-width:40rem}
+@media (max-width:640px){body{font-size:15px}.shots.five,.shots.four{grid-template-columns:repeat(2,minmax(0,1fr))}.bar-row{grid-template-columns:1fr;gap:2px;padding-block:var(--ld-space-3) var(--ld-space-4)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div class="eyebrow">MUSES · DELIVER 멀티센서 분할 &nbsp;|&nbsp; 2026-12-24 ~ 25, 25일 19시 30분 기준</div>
+  <h1>희소 센서를 더 잘 읽게 하면 멀티센서 점수가 오르는가</h1>
+  <p class="lede">LiDAR 처럼 빈 곳이 많은 센서를 더 잘 읽게 하는 수정을 세 군데(지도 만들기, 크기 줄이기, 전용 인코더)에 넣어 봤습니다. LiDAR 만 쓸 때의 점수는 매번 올랐지만, 센서를 모두 쓸 때의 점수는 오르지 않았습니다. 전용 인코더는 함께 학습했을 때 아무것도 배우지 못했고, 지금은 따로 학습시켜 확인하는 중입니다. 센서 정보는 DINOv3 에 들어갈 때가 아니라 블록 6 을 지난 뒤에 줄어들며, 그 정보를 되돌려 붙여도 클래스 구분은 나아지지 않았습니다.</p>
+  <div class="stats">
+    <div class="stat"><b>+2.3 ~ +3.0</b><span>LiDAR 만 남겼을 때의 점수</span><small>4센서 모델, 48.9 → 51.2 ~ 51.9</small></div>
+    <div class="stat"><b>−0.29 ~ +0.11</b><span>센서를 모두 썼을 때의 점수</span><small>기준 82.06 대비. 진행 기준은 +0.30</small></div>
+    <div class="stat"><b>82.48 → 82.46</b><span>전용 인코더를 껐을 때</span><small>꺼도 예측의 99.8% 가 같습니다</small></div>
+    <div class="stat"><b>+0.00</b><span>LiDAR 단독 모델의 예측을 4센서 예측에 더했을 때</span><small>같은 방법으로 다른 시드를 더하면 +0.53</small></div>
+  </div>
+  <p class="note">점수는 모두 mIoU(클래스별 겹침 비율의 평균, 100점 만점)입니다. 따로 적지 않으면 MUSES 공식 val 250장, 4센서 = RGB · LiDAR · event · radar, 시드 하나의 결과입니다.</p>
+</header>
+
+<section id="s1">
+  <h2>1. 무엇을 확인하려 했나</h2>
+  <p>출발점은 12-23 에 세운 가설입니다. "LiDAR 와 event 는 빈 곳이 많고 값이 있는 화소가 적어서, 토큰이 되는 과정에서 특징이 죽고 멀티센서 모델이 이 센서들을 효율적으로 쓰지 못한다. 값을 보존하거나 전용 인코더를 두면 나아진다." 이 가설에는 두 부분이 있습니다. 앞부분은 "희소 센서의 표현이 나빠진다", 뒷부분은 "표현을 살리면 센서를 모두 쓸 때의 점수가 오른다"입니다.</p>
+  <div class="panel">
+    <h4>LiDAR 한 장이 모델에 들어가는 길과, 고쳐 본 세 곳</h4>
+    <div class="flow">
+      <div class="step"><b>LiDAR 점</b>카메라 평면에 찍어 3채널 지도로 만듭니다.<br><em>수정 ① 지도 만들기</em></div>
+      <div class="step"><b>크기 줄이기</b>학습 · 평가 크기에 맞춰 지도를 줄입니다.<br><em>수정 ② 값 보존 축소</em></div>
+      <div class="step"><b>토큰</b>16×16 화소 한 칸이 토큰 하나가 됩니다.<br><em>수정 ③ 전용 인코더</em></div>
+      <div class="step"><b>동결 DINOv3 + LoRA</b>센서마다 같은 백본을 통과합니다.</div>
+      <div class="step"><b>융합 · 분할 머리</b>센서들의 토큰을 섞어 화소별 클래스를 냅니다.</div>
+    </div>
+    <ul>
+      <li><b>① 지도 만들기:</b> 점을 7×7 로 크게 찍거나, 차가 움직인 만큼 점 위치를 보정합니다.</li>
+      <li><b>② 값 보존 축소:</b> 줄일 때 빈 화소와 섞지 않고 값이 있는 화소끼리만 평균합니다.</li>
+      <li><b>③ 전용 인코더:</b> 값이 있는 점만 모아 만든 토큰을 백본 중간(블록 6 · 12 · 18)에 더합니다.</li>
+    </ul>
+  </div>
+  <h3>이틀 동안 결과가 나온 실험</h3>
+  <div class="table-wrap"><table class="wide">
+    <thead><tr><th>실험</th><th>바꾼 것</th><th>결과</th><th>판정 제안</th></tr></thead>
+    <tbody>
+      <tr><td>LiDAR 만으로 학습한 세 모델<br><span class="muted num">DRN-261222-02</span></td><td>② 축소 규칙, ③ 전용 인코더</td><td>53.52 → 56.56 → 57.01</td><td>축소 규칙은 채택, 전용 인코더는 닫음</td></tr>
+      <tr><td>LiDAR 지도 세 가지 비교<br><span class="muted num">DRN-261223-06</span></td><td>① 움직임 보정, 7×7</td><td>첫 팔 58.55. 둘째 팔 학습 중</td><td>진행 중</td></tr>
+      <tr><td>예전 7×7 지도 모델 다시 재기<br><span class="muted num">DRN-261223-07</span></td><td>① (2026-08 에 학습한 4센서 모델)</td><td>LiDAR 만 +11.2, LiDAR 의 몫은 커지지 않음</td><td>"LiDAR 를 더 쓰지 않는다"</td></tr>
+      <tr><td>4센서 모델 + 값 보존 축소<br><span class="muted num">DRN-261223-05</span></td><td>② 를 LiDAR · event · radar 에</td><td>81.77 (기준 82.06)</td><td>기각</td></tr>
+      <tr><td>4센서 모델 + LiDAR 에만 값 보존 축소<br><span class="muted num">DRN-261224-02</span></td><td>② 를 LiDAR 에만</td><td>81.94</td><td>기각</td></tr>
+      <tr><td>4센서 모델 + 센서별 전용 인코더<br><span class="muted num">DRN-261224-03</span></td><td>② + ③ 을 세 센서에</td><td>82.17, 인코더는 꺼도 같음</td><td>시드를 늘리지 않고 닫음</td></tr>
+      <tr><td>전용 인코더를 따로 학습해 확인<br><span class="muted num">DRN-261225-01</span></td><td>③ 을 4센서 모델 없이 단독으로</td><td>학습 7개 중 2개 진행</td><td>진행 중</td></tr>
+      <tr><td>DGFusion 학습 크기 + 값 교환 어댑터<br><span class="muted num">DRN-261223-01</span></td><td>학습 입력 크기, 센서 간 값 교환</td><td>정사각 평가 80.24, 채움 없는 평가 82.81</td><td>보류</td></tr>
+      <tr><td>DELIVER 를 DGFusion 입력 처리로<br><span class="muted num">DRN-261223-02</span></td><td>학습 크기 · 센서 크기 조정 · 점 확장</td><td>test 58.26 (기준 59.56)</td><td>기각</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">판정 제안은 모두 확인 대기 상태입니다. 기록된 판정이 아닙니다.</p>
+</section>
+
+<section id="s2">
+  <h2>2. LiDAR 만 쓸 때는 오릅니다</h2>
+  <p>가설의 앞부분은 맞았습니다. 입력을 고칠 때마다 LiDAR 만으로 낸 점수가 올랐습니다.</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="chart-title">LiDAR 만으로 학습한 모델: "지금 입력 그대로" 대비 오른 점수 (평가 1536)</div>
+      <div class="chart" id="c-lidar-only"></div>
+      <p class="note">괄호는 실제 점수입니다. 마지막 모델은 다른 서버(GPU 종류가 다름)에서 학습했습니다. 전용 인코더를 더한 모델은 인코더를 꺼도 점수가 같아(61.09 → 61.31, 평가 1024), 두 번째 막대와의 차이 +0.45 를 인코더의 효과로 볼 수 없습니다.</p>
+    </div>
+    <div class="panel">
+      <div class="chart-title">4센서 모델에서 LiDAR 만 남겼을 때: 기준 모델 대비 오른 점수</div>
+      <div class="chart" id="c-lidar-cell"></div>
+      <p class="note">아래 한 줄은 2026-08 에 7×7 지도로 학습한 예전 모델이고, 같은 레시피의 기준 두 시드 평균(45.02)과 견준 값입니다.</p>
+    </div>
+  </div>
+</section>
+
+<section id="s3">
+  <h2>3. 센서를 모두 쓸 때는 그대로입니다</h2>
+  <p>가설의 뒷부분은 나타나지 않았습니다. 같은 모델들에서 센서를 모두 넣은 점수는 기준에서 ±0.3 안에 머물렀고, LiDAR 가 보태는 몫(센서 모두의 점수 − LiDAR 를 뺀 점수)도 커지지 않았습니다.</p>
+  <div class="panel">
+    <div class="chart-title">같은 수정이 두 상황에 준 변화 (기준 단일 패스 대비)</div>
+    <div class="legend"><span><i class="k3"></i>LiDAR 만 남겼을 때</span><span><i class="k1"></i>센서를 모두 썼을 때</span><span><i style="background:color-mix(in srgb,var(--ld-fg-muted) 16%,transparent)"></i>±0.30: 이 안이면 변화로 보지 않기로 한 범위</span></div>
+    <div class="chart" id="c-both"></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>4센서 모델</th><th class="n">센서 모두</th><th class="n">LiDAR 제거</th><th class="n">LiDAR 의 몫</th><th class="n">LiDAR 만</th><th class="n">RGB 만</th></tr></thead>
+    <tbody id="t-four"></tbody>
+  </table></div>
+  <ul>
+    <li>센서 모두 82.06 과 RGB 만 81.17 의 차이는 0.89 입니다. 그 대부분이 LiDAR 에서, 그중에서도 밤 영상에서 옵니다(기준 모델에서 LiDAR 의 몫은 낮 +0.50, 밤 +2.83).</li>
+    <li>전용 인코더 모델(82.17)은 값 보존 축소 모델(81.77)보다 0.40 높지만, 인코더가 예측에 하는 일이 없습니다(4절). 추론에서 같은 일을 하는 두 모델이 0.40 차이 난다는 뜻이므로, 이 설정에서 학습 한 번의 0.3 안팎 차이는 읽지 않는 편이 맞습니다.</li>
+  </ul>
+</section>
+
+<section id="s4">
+  <h2>4. 전용 인코더는 함께 학습했을 때 배우지 못했습니다</h2>
+  <p>전용 인코더를 LiDAR 단독 모델과 4센서 모델에 각각 붙여 처음부터 함께 학습했습니다. 두 번 모두 인코더의 출력은 예측에 쓰이지 않았습니다.</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="chart-title">특징 하나로 그 칸의 클래스를 맞히는 정도 (토큰 구분력, 높을수록 클래스 정보가 많음)</div>
+      <div class="chart" id="c-probe"></div>
+      <p class="note">16×16 화소 한 칸의 특징만 보고 그 칸의 클래스를 맞히는 작은 분류기의 mIoU 입니다. 함께 학습한 인코더는 학습하지 않은 무작위 상태보다 낮습니다.</p>
+    </div>
+    <div class="panel">
+      <h4>같은 체크포인트에서 인코더 출력을 바꿔 본 결과</h4>
+      <div class="table-wrap"><table>
+        <thead><tr><th>인코더 출력</th><th class="n">LiDAR 단독 모델</th><th class="n">4센서 모델</th></tr></thead>
+        <tbody>
+          <tr><td>그대로</td><td class="n">61.09</td><td class="n">82.48</td></tr>
+          <tr><td>끔</td><td class="n">61.31</td><td class="n">82.46</td></tr>
+          <tr><td>다른 영상의 출력으로 바꿈</td><td class="n">60.79</td><td class="n">82.48</td></tr>
+          <tr><td>영상 평균으로 바꿈</td><td class="n">61.35</td><td class="n">82.47</td></tr>
+          <tr><td>출력의 유효 차원 (256 중)</td><td class="n">3.7</td><td class="n">1.0 ~ 1.1</td></tr>
+        </tbody>
+      </table></div>
+      <p class="note">val 250장, 평가 1024. 유효 차원은 특징이 실제로 몇 가지 방향으로 달라지는지를 나타냅니다. 256차원 출력이 사실상 한두 방향으로만 움직입니다.</p>
+    </div>
+  </div>
+
+  <h3>특징을 그림으로 보면</h3>
+  <p>LiDAR 단독 모델에서 뽑은 특징입니다. 각 그림은 특징의 주성분 세 개를 빨강 · 초록 · 파랑에 대응시킨 것이고, 세 성분을 같은 척도로 그렸습니다. 색이 여러 갈래로 뚜렷이 나뉠수록 특징이 여러 방향으로 달라진다는 뜻입니다.</p>
+  <ul>
+    <li><b>전용 인코더 두 그림(무작위 초기화, 함께 학습한 뒤):</b> LiDAR 점이 있는 곳과 없는 곳, 거리 정도만 따라 변합니다. 도로 · 건물 · 차 같은 구획이 보이지 않고, 학습 전과 후가 크게 다르지 않습니다.</li>
+    <li><b>동결 ViT 블록 6 · 24:</b> 같은 LiDAR 지도를 읽었는데 뒤로 갈수록 도로 · 벽 · 하늘 같은 장면의 구획이 드러납니다. LiDAR 만으로도 클래스를 읽어 내는 일은 이미 백본이 하고 있습니다.</li>
+  </ul>
+  <div class="chips"><!--__LEGEND__--></div>
+  <!--__FEAT__-->
+  <p class="note">영상은 "누가 맞혔나"(7절)와 같은 규칙으로 골랐습니다. 토큰 격자가 64×36 이라 그림이 거칩니다. 유효 차원은 이 영상 하나에서 잰 값입니다. 따로 학습 중인 인코더의 특징은 학습이 끝나면 같은 형식으로 더할 수 있습니다.</p>
+</section>
+
+<section id="s5">
+  <h2>5. 왜 그런가: 한 칸만 봐서는 클래스를 알 수 없습니다</h2>
+  <p>모델도 인코더도 쓰지 않고, LiDAR 지도에서 손으로 계산한 통계(값이 있는 화소의 평균, 값이 있는 비율, 최댓값)만으로 같은 토큰 구분력을 쟀습니다. 보는 범위를 넓힐수록 오르고, 위치만 알아도 한 칸의 값보다 낫습니다.</p>
+  <div class="panel">
+    <div class="chart-title">토큰마다 넣어 준 정보에 따른 토큰 구분력</div>
+    <div class="chart" id="c-context"></div>
+    <p class="note">학습 100장 · val 100장, 평가 1024(1024 화소 가운데 432 화소는 화면 폭의 약 40%). 분류기 학습 길이가 4절의 절반이라 값이 조금 낮습니다(원본 화소 7.91 대 8.85).</p>
+  </div>
+  <ul>
+    <li>지금의 전용 인코더는 약 36화소만 보고 위치 정보가 없습니다. 비슷한 범위(48화소)의 통계가 9.22 이므로 잘 배워도 그 근처일 것으로 추정합니다. 블록 6 토큰(21.14)과의 비교는 인코더가 DINOv3 를 넘어야 한다는 뜻이 아닙니다. 인코더가 보탤 수 있는 것이 한 칸 안의 세부라면, 그 세부만으로는 클래스 정보가 적다는 점을 보여 줍니다.</li>
+    <li>이 인코더를 4센서 모델 없이 따로 학습시키는 실험이 지금 돌고 있습니다. 40 epoch 중 20 epoch 에서 LiDAR 단독 val 점수가 9.4 ~ 9.5 입니다(끝나지 않은 값). 같은 입력으로 동결 DINOv3 경로는 61 을 냅니다.</li>
+  </ul>
+</section>
+
+<section id="s6">
+  <h2>6. 센서 정보는 DINOv3 에 들어가면서 사라지는가</h2>
+  <p>전용 인코더에 기대한 역할은 DINOv3 를 넘는 것이 아니라, 희소 센서가 DINOv3 에 들어가면서 잃는 정보를 따로 넣어 주는 것입니다. 그래서 "정말 잃는가, 잃는다면 어디에서인가"를 직접 쟀습니다(25일 monitoring 세션 측정. 이 페이지의 수치는 그 원본 결과 파일에서 읽었습니다).</p>
+  <p>방법: 토큰 하나(16×16 화소 한 칸)의 특징에서, 그 칸을 4×4 로 나눈 16개 하위 칸마다 "점이 있는가"와 "평균값"을 선형 회귀로 되살려 봅니다. 잘 되살아날수록(R² 가 1 에 가까울수록) 그 토큰이 입력의 세부를 담고 있다는 뜻입니다.</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="chart-title">점이 있는 위치를 되살린 정도 (R², 4센서 모델)</div>
+      <div class="legend"><span><i class="k1"></i>LiDAR</span><span><i class="k2"></i>event</span><span><i class="k3"></i>radar</span><span>세로 점선: 전용 인코더를 넣던 블록 6 · 12 · 18</span></div>
+      <div class="lc" id="c-info-occ"></div>
+    </div>
+    <div class="panel">
+      <div class="chart-title">값을 되살린 정도 (R², 4센서 모델)</div>
+      <div class="legend"><span><i class="k1"></i>LiDAR</span><span><i class="k2"></i>event</span><span><i class="k3"></i>radar</span></div>
+      <div class="lc" id="c-info-val"></div>
+    </div>
+  </div>
+  <div class="cols">
+    <div class="panel">
+      <h4>블록 24 토큰에 원래 입력을 되돌려 붙이면 (토큰 구분력)</h4>
+      <div class="table-wrap"><table>
+        <thead><tr><th>센서</th><th class="n">그대로</th><th class="n">원래 입력을 붙임</th><th class="n">뒤섞은 입력을 붙임</th></tr></thead>
+        <tbody id="t-info-probe"></tbody>
+      </table></div>
+      <p class="note">"원래 입력"은 모델에 들어간 그 칸의 16×16 화소 값(768차원)입니다. 뒤섞은 입력은 정보 없는 대조입니다. 분류기 초기값 3개 평균.</p>
+    </div>
+    <div class="panel">
+      <h4>LiDAR 단독 모델에서 입력의 세부를 담은 정도</h4>
+      <div class="table-wrap"><table>
+        <thead><tr><th>특징</th><th class="n">점 위치 R²</th><th class="n">값 R²</th></tr></thead>
+        <tbody id="t-info-enc"></tbody>
+      </table></div>
+      <p class="note">함께 학습한 전용 인코더는, 정보를 넣어 주려던 대상인 블록 6 토큰보다 입력의 세부를 덜 담고 있습니다. 학습하지 않은 같은 구조보다도 적습니다.</p>
+    </div>
+  </div>
+  <ul>
+    <li>토큰화 직후(블록 0)에도 정보가 남아 있고, 블록 6 까지는 오히려 더 잘 읽힙니다. 토큰화 행렬은 입력 768차원을 모두 살립니다. "들어갈 때 사라진다"는 관찰되지 않았습니다.</li>
+    <li>정보는 블록 6 을 지난 뒤 점차 줄어듭니다(블록 12 에서 이미 낮아집니다). 블록 24 에서 LiDAR 는 0.56 / 0.59, event 의 값은 0.23, radar 는 0.13 / 0.20 입니다.</li>
+    <li>그런데 원래 입력을 블록 24 토큰에 되돌려 붙여도 클래스 구분력은 오르지 않습니다(LiDAR 44.07 → 42.18, 대조 43.84). 뒤쪽 블록이 버린 것은 클래스를 가리는 데 쓰이지 않는 세부라는 해석과 맞습니다(추론).</li>
+    <li>이 결과는 5절과 같은 방향입니다. 한 칸 안의 세부를 보태는 것으로는 클래스 정보가 늘지 않습니다.</li>
+  </ul>
+  <p class="note">한계: 토큰 하나 단위의 측정이라 주변 토큰과 함께 써야 드러나는 정보는 보지 못합니다. LiDAR 점을 카메라 평면에 찍고 크기를 줄이는 단계(모델에 들어가기 전)의 손실은 포함하지 않으며, 그 단계는 2 · 3절의 수정 ① · ② 가 다룹니다. 복원 R² 는 점이 있는 토큰만, 구분력은 라벨이 있는 모든 토큰으로 쟀습니다. train 100장으로 맞추고 val 100장으로 평가, 평가 1024, 모델마다 시드 하나.</p>
+</section>
+
+<section id="s7">
+  <h2>7. LiDAR 단독 모델이 아는 것은 4센서 모델에 보탬이 되는가</h2>
+  <p>전용 인코더를 4센서 모델에 붙일 가치가 있는지 판단하려면 "LiDAR 만 읽는 모델이 아는 것 가운데 4센서 모델이 모르는 것이 있는가"를 먼저 알아야 합니다. 그래서 LiDAR 만으로 학습한 모델(동결 DINOv3 로 LiDAR 지도를 읽는 2절의 모델, 전용 인코더는 끄고 사용, 단독 61.2)의 예측을 4센서 모델의 예측과 화소 단위로 견줬습니다.</p>
+  <div class="panel">
+    <div class="chart-title">화소마다 누가 맞혔나 (val 250장, 화소 178만 개)</div>
+    <div class="legend"><span><i style="background:var(--who-both)"></i>둘 다 맞음</span><span><i style="background:var(--who-base)"></i>4센서 모델만 맞음</span><span><i style="background:var(--who-lidar)"></i>LiDAR 단독 모델만 맞음</span><span><i style="background:var(--who-none)"></i>둘 다 틀림</span><span><i style="background:#fff"></i>정답 라벨 없음 (아래 영상에서만)</span></div>
+    <div id="c-who"></div>
+    <p class="note">4센서 모델이 틀린 화소(4.3%) 가운데 35% 는 LiDAR 단독 모델이 맞혔습니다. 반대로 4센서 모델이 맞힌 화소의 9.2% 는 LiDAR 단독 모델이 틀렸습니다.</p>
+  </div>
+  <!--__PRED__-->
+  <p class="note">영상은 결과를 보기 전에 정한 규칙 다섯 가지로 골랐습니다. 정답과 예측 그림의 검은 곳, "누가 맞혔나" 그림의 흰 곳은 정답 라벨이 없는 화소입니다. 예측 지도는 평가 1024 의 1/8 격자라 거칩니다.</p>
+
+  <h3>그 "LiDAR 만 맞힌 화소"를 실제로 살릴 수 있는가</h3>
+  <p>두 모델의 클래스 점수를 더해 화소마다 다시 고르는 가장 단순한 결합을 해 봤습니다. LiDAR 단독 모델의 예측은 어떤 비중으로 더해도 점수가 내려갑니다. 같은 방법으로 4센서 모델의 다른 시드를 더하면 오릅니다.</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="chart-title">LiDAR 단독 모델의 예측을 더함 (원래 81.55 대비)</div>
+      <div class="chart" id="c-w-lidar"></div>
+    </div>
+    <div class="panel">
+      <div class="chart-title">4센서 모델의 다른 시드를 더함 (원래 81.55 대비)</div>
+      <div class="chart" id="c-w-seed"></div>
+    </div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>더한 것</th><th class="n">비중을 다른 녹화에서 골라 적용</th><th class="n">90% 구간</th><th class="n">정보 없는 대조</th><th class="n">화소마다 맞는 쪽을 고르는 상한</th></tr></thead>
+    <tbody id="t-calib"></tbody>
+  </table></div>
+  <ul>
+    <li>LiDAR 단독 모델은 4센서 모델이 틀린 곳의 일부를 맞히지만, 언제 맞는지를 예측의 확신도로는 가려낼 수 없습니다. 그래서 단순히 더하면 틀린 쪽이 더 많이 섞입니다.</li>
+    <li>화소마다 맞는 쪽을 골라 주는 완벽한 중재자가 있다면 +4.91 까지 오릅니다. 다른 시드를 더했을 때의 같은 상한은 +3.01 입니다. 이 상한은 실현할 수 없는 값이고, "LiDAR 쪽에 남은 정보가 있기는 하다"는 정도로만 읽습니다.</li>
+    <li>따라서 지금 판단은 이렇습니다. LiDAR 를 더 잘 읽는 모듈을 하나 더 붙이는 것만으로는 센서를 모두 쓸 때의 점수가 오르기 어렵습니다. 남은 여지는 "언제 LiDAR 쪽을 믿을지"를 가리는 데 있고, 이는 예전에 재시도하지 않기로 한 축(영역 단위로 센서를 고르는 방식)과 겹치므로 따로 논의가 필요합니다.</li>
+  </ul>
+</section>
+
+<section id="s8">
+  <h2>8. 측정 도구를 고친 일</h2>
+  <p>7절의 결합 측정은 처음에 2층 분류기로 "두 예측을 함께 넣어 다시 읽는" 방식으로 만들었습니다. 본 측정 전에 참고값을 먼저 재 보니 이 방식이 쓸 수 없는 값을 냈고, 실제 화소 자료를 받아 방식을 바꿨습니다.</p>
+  <div class="cols">
+    <div class="panel">
+      <h4>처음 방식: 2층 분류기로 다시 읽기</h4>
+      <div class="table-wrap"><table>
+        <thead><tr><th class="n">학습 step</th><th class="n">4센서 예측만 다시 읽음</th><th class="n">정보 없는 대조</th><th class="n">LiDAR 예측 − 대조</th></tr></thead>
+        <tbody id="t-mlp"></tbody>
+      </table></div>
+      <p class="note">원래 점수는 81.55 입니다. 대조는 "다시 읽은 점수" 대비입니다. 정보가 없는 입력(다른 영상의 출력)을 붙여도 1 ~ 2 점이 내려가고, 분류기를 오래 학습할수록 기준 자체가 나빠집니다. 그 결과 "LiDAR 예측이 대조보다 얼마나 나은가"가 +1.17 에서 +0.13 까지 흔들려 판정에 쓸 수 없었습니다. step 6000 · 12000 은 측정을 맡은 세션이 보고한 값입니다.</p>
+    </div>
+    <div class="panel">
+      <h4>원인과 바꾼 방식</h4>
+      <ul>
+        <li>대조에서 내려간 것은 드문 클래스였습니다(rider −10 ~ −19, bus −4 ~ −15). val 에서 bus 는 7장, rider 는 17장에만 있고, 250장이 녹화 41개에서 나온 비슷한 장면들입니다. 분류기가 덧붙인 입력을 장면의 표지로 삼아 외웁니다.</li>
+        <li>바꾼 방식: 4센서 예측은 그대로 두고 "더하는 비중" 하나만, 다른 녹화의 영상에서 골라 적용합니다. 정보 없는 대조에서 정확히 0, 다른 시드를 더하면 +0.53 이 나와 쓸 수 있음을 확인했습니다.</li>
+        <li>중간에 시도한 방식(덧붙이는 점수를 클래스별로 표준화)은 다른 시드를 더해도 0.00 이 나와 버렸습니다. 표준화가 그 모델의 클래스 사전 확률을 지우기 때문입니다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="s9">
+  <h2>9. 같은 기간의 다른 결과</h2>
+  <div class="cols">
+    <div class="panel">
+      <div class="chart-title">평가 입력의 모양에 따라 달라지는 점수 (공식 val, 긴 변 1536)</div>
+      <div class="legend"><span><i class="k2"></i>위아래를 채운 정사각 입력(지금까지의 방식)</span><span><i class="k1"></i>채움 없는 입력</span></div>
+      <div class="chart" id="c-pad"></div>
+      <p class="note">DGFusion 과 같은 크기(원본에 가까운 배율의 512×1024 조각)로 학습한 모델은 학습 때 본 적 없는 채움 띠 때문에 정사각 평가에서 2.5 ~ 2.8 손해를 봅니다. 채움 없이 재면 값 교환 어댑터 모델이 82.81 로 가장 높지만, 같은 크기 단일 패스와의 차이 +0.23 은 대부분 bicycle · rider 두 클래스에서 나와 보류를 제안했습니다. DGFusion · CAFuser 의 공개 설정도 채움 없이 평가합니다(짧은 변을 1024 로 줄인 직사각 입력).</p>
+    </div>
+    <div class="panel">
+      <h4>DELIVER: DGFusion 의 입력 처리를 그대로 적용</h4>
+      <div class="table-wrap"><table>
+        <thead><tr><th></th><th class="n">DGFusion 입력 처리</th><th class="n">지금 설정</th><th class="n">차</th></tr></thead>
+        <tbody>
+          <tr class="hl"><td>test</td><td class="n">58.26</td><td class="n">59.56</td><td class="n">−1.30</td></tr>
+          <tr><td>val</td><td class="n">68.50</td><td class="n">69.76</td><td class="n">−1.26</td></tr>
+        </tbody>
+      </table></div>
+      <p class="note">4센서(RGB · depth · event · LiDAR), 평가 1024, 시드 하나. 학습 크기 · 센서 크기 조정 · 점 확장 세 가지를 함께 바꿨습니다. 사전에 정한 기준(59.56 이하이면 기각)에 해당합니다.</p>
+      <h4 style="margin-top:var(--ld-space-7)">예전 7×7 지도 모델: LiDAR 를 더 쓰게 됐는가</h4>
+      <div class="table-wrap"><table>
+        <thead><tr><th>예전 4센서 모델</th><th class="n">센서 모두</th><th class="n">LiDAR 를 빼면</th><th class="n">LiDAR 만</th></tr></thead>
+        <tbody id="t-old"></tbody>
+      </table></div>
+      <p class="note">LiDAR 만의 점수는 크게 올랐지만(56.19 대 평균 45.02), LiDAR 를 뺐을 때 떨어지는 폭은 오히려 작습니다(1.94 대 평균 2.88). 4센서에서 같은 현상을 올해 8월 모델에서 먼저 확인한 셈입니다.</p>
+    </div>
+  </div>
+</section>
+
+<section id="s10">
+  <h2>10. 지금 도는 것과 남은 일</h2>
+  <div class="table-wrap"><table class="wide">
+    <thead><tr><th>실험</th><th>어디</th><th>상태 (25일 18:45)</th></tr></thead>
+    <tbody>
+      <tr><td>전용 인코더를 따로 학습 (DRN-261225-01)<br><span class="muted">지금 인코더 · 무작위 고정 대조 · ConvNeXt-T 무작위 초기화 · DINOv3 ConvNeXt-T 사전학습</span></td><td>amphibious-demo</td><td>학습 7개 중 첫 2개(지금 인코더, 시드 2개)가 20 / 40 epoch. 하나에 약 2시간, 전체 약 8시간 추정</td></tr>
+      <tr><td>LiDAR 지도 비교 둘째 팔 (DRN-261223-06)<br><span class="muted">7×7, 가까운 점 우선</span></td><td>hinton</td><td>32 / 40 epoch. 끝나면 셋째 팔(7×7 최댓값)</td></tr>
+      <tr><td>결합 측정 도구 수정</td><td>이 세션</td><td>도구 수정 완료. 학습과 진단이 끝나면 새 도구로 재도록 예약됨</td></tr>
+    </tbody>
+  </table></div>
+  <h3>결정이 필요한 것</h3>
+  <ul>
+    <li>MUSES 평가를 채움 없는 방식으로 통일할지 (9절).</li>
+    <li>판정 제안 22건의 확인. 이 페이지에 나온 것은 기각 3건(DRN-261223-05 · 261224-02 · 261223-02), 닫음 2건(DRN-261224-03 · 261223-07), 나눠서 판정 1건(DRN-261222-02: 축소 규칙은 채택, 전용 인코더는 닫음), 보류 1건(DRN-261223-01)입니다.</li>
+    <li>"언제 LiDAR 쪽을 믿을지 가리는 구조"를 다시 볼지 (7절). 예전에 재시도하지 않기로 한 축과 겹칩니다.</li>
+  </ul>
+  <p class="todo">TODO: 따로 학습한 인코더의 특징 그림과 세 단계 판정 (학습 완료 필요)<br>TODO: LiDAR 지도 비교의 둘째 · 셋째 팔 분석 (학습 완료 필요)<br>TODO: 고친 측정 도구로 인코더 네 팔 측정 (학습 완료 필요)</p>
+</section>
+
+<section id="s11">
+  <h2>11. 수치의 출처</h2>
+  <div class="table-wrap"><table class="wide">
+    <thead><tr><th>내용</th><th>원본</th></tr></thead>
+    <tbody>
+      <tr><td>4센서 모델 세 개의 센서 조합별 점수</td><td class="num">NAS analysis_logs/muses_sr_sp_20261224 · muses_srlidar_20261225 · muses_inj3_20261225</td></tr>
+      <tr><td>기준 단일 패스의 센서 조합별 점수</td><td class="num">NAS analysis_logs/muses_sp_s2_robust_20261129</td></tr>
+      <tr><td>전용 인코더 진단</td><td class="num">NAS analysis_logs/l2_inject_ablation_20261224, muses_inj3_20261225</td></tr>
+      <tr><td>예전 7×7 지도 모델 재평가</td><td class="num">NAS analysis_logs/muses_old_lidar_dependence_20261224</td></tr>
+      <tr><td>채움 없는 평가</td><td class="num">NAS analysis_logs/muses_rect_eval_20261224</td></tr>
+      <tr><td>DELIVER</td><td class="num">NAS analysis_logs/deliver_dgfmatch_sp_20261224</td></tr>
+      <tr><td>결합 측정용 화소 자료, 처음 방식의 결과</td><td class="num">amphibious-demo sparse_standalone_20261225/out (ref4_dump.npz, stack_4sensor_ref*.json, ref4_steps)</td></tr>
+      <tr><td>센서 정보가 남는 정도의 측정 (6절)</td><td class="num">NAS analysis_logs/sensor_info_loss_20261225</td></tr>
+      <tr><td>분석 문서와 사전 기준</td><td class="num">.claude_logs/tasks/DRN-261223-05 · 261224-02 · 261224-03 · 261223-02 · 261223-07 · 261223-01 · 261225-01</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">이 페이지의 점수는 원본 결과 파일에서 다시 계산했거나 로그에서 직접 읽은 값입니다. 5 · 7 · 8절의 확인 · 결합 · 보정 측정은 이 세션이 CPU 에서 계산했고, 6절은 monitoring 세션이 잰 값입니다. 시드는 모두 하나이고, 4센서 공식 val 의 시드 간 표준편차는 과거 3시드에서 0.14 였습니다.</p>
+</section>
+
+</div>
+<script>
+const D = __DATA__;
+const sgn = (v, d = 2) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+function hbars(id, rows, o) {
+  const el = document.getElementById(id), x = v => (v - o.min) / (o.max - o.min) * 100;
+  let h = '';
+  for (const r of rows) {
+    if (r.group) { h += `<div class="bar-group">${r.group}</div>`; continue; }
+    const a = x(Math.min(0, r.v)), b = x(Math.max(0, r.v));
+    const txt = (o.signed ? sgn(r.v, o.digits ?? 2) : r.v.toFixed(o.digits ?? 2)) + (r.note ? `<em>${r.note}</em>` : '');
+    const pos = r.v >= 0 ? `left:${b}%` : `right:${100 - a}%`;
+    h += `<div class="bar-row"><div class="bar-label">${r.label}${r.sub ? `<small>${r.sub}</small>` : ''}</div><div class="bar-track">`
+      + (o.band ? `<span class="bar-band" style="left:${x(o.band[0])}%;width:${x(o.band[1]) - x(o.band[0])}%"></span>` : '')
+      + `<span class="bar-zero" style="left:${x(0)}%"></span>`
+      + `<span class="bar-fill c${r.c || 1}" style="left:${a}%;width:${Math.max(b - a, 0.3)}%"></span>`
+      + `<span class="bar-val" style="${pos}">${txt}</span></div></div>`;
+  }
+  el.innerHTML = h;
+}
+// 2절
+const L0 = D.lidarOnly[0];
+hbars('c-lidar-only', D.lidarOnly.slice(1).map(r => ({ label: r.label, v: +(r.a - L0.a).toFixed(2), note: `(${r.a.toFixed(2)})`, c: 3 })), { min: 0, max: 7.2, signed: true });
+const F0 = D.four[0], oldBase = (D.old[1].L + D.old[2].L) / 2;
+hbars('c-lidar-cell', D.four.slice(1).map(r => ({ label: r.label, v: +(r.L - F0.L).toFixed(2), note: `(${r.L.toFixed(2)})`, c: 3 }))
+  .concat([{ group: '예전 모델 (다른 레시피)' }, { label: '7×7 지도로 학습', v: +(D.old[0].L - oldBase).toFixed(2), note: `(${D.old[0].L.toFixed(2)})`, c: 3 }]), { min: 0, max: 15.5, signed: true });
+// 3절
+const both = [];
+for (const r of D.four.slice(1)) { both.push({ group: r.label }); both.push({ label: 'LiDAR 만', v: +(r.L - F0.L).toFixed(2), c: 3 }); both.push({ label: '센서 모두', v: +(r.all - F0.all).toFixed(2), c: 1 }); }
+hbars('c-both', both, { min: -1, max: 3.6, signed: true, band: [-0.3, 0.3] });
+document.getElementById('t-four').innerHTML = D.four.map((r, i) => `<tr${i === 0 ? ' class="hl"' : ''}><td>${r.label}</td><td class="n">${r.all.toFixed(2)}</td><td class="n">${r.noL.toFixed(2)}</td><td class="n">${sgn(r.all - r.noL)}</td><td class="n">${r.L.toFixed(2)}</td><td class="n">${r.rgb.toFixed(2)}</td></tr>`).join('');
+// 4 · 5절
+hbars('c-probe', D.probe, { min: 0, max: 60, digits: 2 });
+hbars('c-context', D.context, { min: 0, max: 25, digits: 2 });
+// 6절
+(function () {
+  const I = D.info, W = 460, H = 250, m = { l: 36, r: 86, t: 12, b: 44 };
+  const X = b => m.l + b / 24 * (W - m.l - m.r), Y = v => m.t + (1 - v) * (H - m.t - m.b);
+  function lineChart(id, series, label) {
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}">`;
+    for (const g of [0, 0.25, 0.5, 0.75, 1]) s += `<line class="g" x1="${m.l}" x2="${W - m.r}" y1="${Y(g)}" y2="${Y(g)}"/><text class="ax" x="${m.l - 6}" y="${Y(g) + 4}" text-anchor="end">${g.toFixed(2)}</text>`;
+    for (const b of [6, 12, 18]) s += `<line class="inj" x1="${X(b)}" x2="${X(b)}" y1="${m.t}" y2="${H - m.b}"/>`;
+    for (const b of I.blocks) s += `<text class="ax" x="${X(b)}" y="${H - m.b + 16}" text-anchor="middle">${b}</text>`;
+    const ends = series.map((sr, i) => ({ i, y: Y(sr.v[sr.v.length - 1]), t: `${sr.name} ${sr.v[sr.v.length - 1].toFixed(2)}` })).sort((a, b) => a.y - b.y);
+    for (let j = 1; j < ends.length; j++) if (ends[j].y - ends[j - 1].y < 15) ends[j].y = ends[j - 1].y + 15;
+    series.forEach((sr, i) => {
+      s += `<polyline class="ln k${i}" points="${sr.v.map((v, j) => X(I.blocks[j]).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ')}"/>`;
+      s += sr.v.map((v, j) => `<circle class="pt k${i}" cx="${X(I.blocks[j]).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3"/>`).join('');
+    });
+    for (const e of ends) s += `<text class="lb" x="${W - m.r + 8}" y="${e.y + 4}">${e.t}</text>`;
+    s += `<text class="ax" x="${(m.l + W - m.r) / 2}" y="${H - 6}" text-anchor="middle">블록 (0 = 토큰화 직후, 24 = 마지막)</text></svg>`;
+    document.getElementById(id).innerHTML = s;
+  }
+  lineChart('c-info-occ', I.occ, '블록별 점 위치 복원 R²');
+  lineChart('c-info-val', I.val, '블록별 값 복원 R²');
+  document.getElementById('t-info-probe').innerHTML = I.probe.map(r => `<tr><td>${r.label}</td>` + r.v.map(v => `<td class="n">${v.toFixed(2)}</td>`).join('') + '</tr>').join('');
+  document.getElementById('t-info-enc').innerHTML = I.enc.map(r => `<tr><td>${r.label}</td>` + r.v.map(v => `<td class="n">${v.toFixed(3)}</td>`).join('') + '</tr>').join('');
+})();
+// 7절
+const who = D.who, seg = [['both', 'var(--who-both)'], ['base_only', 'var(--who-base)'], ['lidar_only', 'var(--who-lidar)'], ['none', 'var(--who-none)']];
+document.getElementById('c-who').innerHTML = [['전체', 'all'], ['낮 150장', 'day'], ['밤 100장', 'night']].map(([n, k]) =>
+  `<div class="bar-row"><div class="bar-label">${n}<small>${who[k].both}% · ${who[k].base_only}% · ${who[k].lidar_only}% · ${who[k].none}%</small></div><div class="stack">` +
+  seg.map(([s, c]) => `<span style="width:${who[k][s]}%;background:${c}"></span>`).join('') + '</div></div>').join('');
+hbars('c-w-lidar', D.weights.w.map((w, i) => ({ label: `비중 ${w}`, v: D.weights.lidar[i], c: 3 })), { min: -10.5, max: 0.8, signed: true });
+hbars('c-w-seed', D.weights.w.map((w, i) => ({ label: `비중 ${w}`, v: D.weights.seed[i], c: 1 })), { min: -0.12, max: 0.75, signed: true });
+const C = D.calib.wsel;
+document.getElementById('t-calib').innerHTML = [['LiDAR 단독 모델의 예측', 'lidar_dinov3', D.weights.oracleLidar], ['4센서 모델의 다른 시드', 'fused_other_seed', D.weights.oracleSeed]].map(([n, k, o]) =>
+  `<tr><td>${n}</td><td class="n">${sgn(C[k].d)}</td><td class="n">${sgn(C[k].lo)} ~ ${sgn(C[k].hi)}</td><td class="n">${sgn(C[k + '@other_rec'].d)}</td><td class="n">${sgn(o)}</td></tr>`).join('');
+// 8절
+document.getElementById('t-mlp').innerHTML = D.mlp.map(r => `<tr><td class="n">${r.steps.toLocaleString()}</td><td class="n">${r.base.toFixed(2)}</td><td class="n">${sgn(r.null)}</td><td class="n">${sgn(r.net)}</td></tr>`).join('');
+// 9절
+(function () {
+  const lo = 79, hi = 83.6, x = v => (v - lo) / (hi - lo) * 100;
+  document.getElementById('c-pad').innerHTML = D.pad.map(r => {
+    const a = x(r.a), b = x(r.b), l = Math.min(a, b), w = Math.abs(b - a);
+    return `<div class="bar-row"><div class="bar-label">${r.label}</div><div class="db-track"><span class="db-line" style="left:${l}%;width:${w}%"></span>`
+      + `<span class="db-dot" style="left:${a}%"></span><span class="db-dot b" style="left:${b}%"></span>`
+      + `<span class="db-txt" style="${a < b ? `right:${100 - a}%;padding-right:10px` : `left:${a}%;padding-left:10px`}">${r.a.toFixed(2)}</span>`
+      + `<span class="db-txt" style="${a < b ? `left:${b}%;padding-left:10px` : `right:${100 - b}%;padding-right:10px`}">${r.b.toFixed(2)}</span></div></div>`;
+  }).join('');
+})();
+document.getElementById('t-old').innerHTML = D.old.map((r, i) => `<tr${i === 0 ? ' class="hl"' : ''}><td>${r.label}</td><td class="n">${r.all.toFixed(2)}</td><td class="n">${sgn(r.noL - r.all)}</td><td class="n">${r.L.toFixed(2)}</td></tr>`).join('');
+</script>
+</body>
+</html>
