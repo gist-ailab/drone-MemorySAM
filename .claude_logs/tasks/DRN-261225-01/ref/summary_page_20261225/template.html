@@ -110,7 +110,7 @@ table.wide{min-width:40rem}
 <div class="wrap">
 
 <header class="top">
-  <div class="eyebrow">MUSES · DELIVER 멀티센서 분할 &nbsp;|&nbsp; 2026-12-24 ~ 25, 25일 19시 30분 기준</div>
+  <div class="eyebrow">MUSES · DELIVER 멀티센서 분할 &nbsp;|&nbsp; 2026-12-24 ~ 25, 25일 22시 기준</div>
   <h1>희소 센서를 더 잘 읽게 하면 멀티센서 점수가 오르는가</h1>
   <p class="lede">LiDAR 처럼 빈 곳이 많은 센서를 더 잘 읽게 하는 수정을 세 군데(지도 만들기, 크기 줄이기, 전용 인코더)에 넣어 봤습니다. LiDAR 만 쓸 때의 점수는 매번 올랐지만, 센서를 모두 쓸 때의 점수는 오르지 않았습니다. 전용 인코더는 함께 학습했을 때 아무것도 배우지 못했고, 지금은 따로 학습시켜 확인하는 중입니다. 센서 정보는 DINOv3 에 들어갈 때가 아니라 블록 6 을 지난 뒤에 줄어들며, 그 정보를 되돌려 붙여도 클래스 구분은 나아지지 않았습니다.</p>
   <div class="stats">
@@ -150,7 +150,7 @@ table.wide{min-width:40rem}
       <tr><td>4센서 모델 + 값 보존 축소<br><span class="muted num">DRN-261223-05</span></td><td>② 를 LiDAR · event · radar 에</td><td>81.77 (기준 82.06)</td><td>기각</td></tr>
       <tr><td>4센서 모델 + LiDAR 에만 값 보존 축소<br><span class="muted num">DRN-261224-02</span></td><td>② 를 LiDAR 에만</td><td>81.94</td><td>기각</td></tr>
       <tr><td>4센서 모델 + 센서별 전용 인코더<br><span class="muted num">DRN-261224-03</span></td><td>② + ③ 을 세 센서에</td><td>82.17, 인코더는 꺼도 같음</td><td>시드를 늘리지 않고 닫음</td></tr>
-      <tr><td>전용 인코더를 따로 학습해 확인<br><span class="muted num">DRN-261225-01</span></td><td>③ 을 4센서 모델 없이 단독으로</td><td>학습 7개 중 2개 진행</td><td>진행 중</td></tr>
+      <tr><td>전용 인코더를 따로 학습해 확인<br><span class="muted num">DRN-261225-01</span></td><td>③ 을 4센서 모델 없이 단독으로</td><td>학습 7개 중 4개 끝남. 한 팔은 발산해 다시 돌림</td><td>진행 중</td></tr>
       <tr><td>DGFusion 학습 크기 + 값 교환 어댑터<br><span class="muted num">DRN-261223-01</span></td><td>학습 입력 크기, 센서 간 값 교환</td><td>정사각 평가 80.24, 채움 없는 평가 82.81</td><td>보류</td></tr>
       <tr><td>DELIVER 를 DGFusion 입력 처리로<br><span class="muted num">DRN-261223-02</span></td><td>학습 크기 · 센서 크기 조정 · 점 확장</td><td>test 58.26 (기준 59.56)</td><td>기각</td></tr>
     </tbody>
@@ -239,7 +239,7 @@ table.wide{min-width:40rem}
   </div>
   <ul>
     <li>지금의 전용 인코더는 약 36화소만 보고 위치 정보가 없습니다. 비슷한 범위(48화소)의 통계가 9.22 이므로 잘 배워도 그 근처일 것으로 추정합니다. 블록 6 토큰(21.14)과의 비교는 인코더가 DINOv3 를 넘어야 한다는 뜻이 아닙니다. 인코더가 보탤 수 있는 것이 한 칸 안의 세부라면, 그 세부만으로는 클래스 정보가 적다는 점을 보여 줍니다.</li>
-    <li>이 인코더를 4센서 모델 없이 따로 학습시키는 실험이 지금 돌고 있습니다. 40 epoch 중 20 epoch 에서 LiDAR 단독 val 점수가 9.4 ~ 9.5 입니다(끝나지 않은 값). 같은 입력으로 동결 DINOv3 경로는 61 을 냅니다.</li>
+    <li>이 인코더를 4센서 모델 없이 따로 학습시킨 결과, LiDAR 단독 val 점수는 10.70 · 10.40(시드 둘)이고 인코더를 무작위로 고정한 대조는 5.42 입니다(25일 22시 monitoring 세션 보고). 따로 학습하면 무작위보다는 높지만, 같은 입력으로 동결 DINOv3 경로가 내는 61 과는 거리가 큽니다. "배웠는가"의 판정은 특징을 직접 재는 측정 뒤에 합니다.</li>
   </ul>
 </section>
 
@@ -376,10 +376,10 @@ table.wide{min-width:40rem}
 <section id="s10">
   <h2>10. 지금 도는 것과 남은 일</h2>
   <div class="table-wrap"><table class="wide">
-    <thead><tr><th>실험</th><th>어디</th><th>상태 (25일 18:45)</th></tr></thead>
+    <thead><tr><th>실험</th><th>어디</th><th>상태</th></tr></thead>
     <tbody>
-      <tr><td>전용 인코더를 따로 학습 (DRN-261225-01)<br><span class="muted">지금 인코더 · 무작위 고정 대조 · ConvNeXt-T 무작위 초기화 · DINOv3 ConvNeXt-T 사전학습</span></td><td>amphibious-demo</td><td>학습 7개 중 첫 2개(지금 인코더, 시드 2개)가 20 / 40 epoch. 하나에 약 2시간, 전체 약 8시간 추정</td></tr>
-      <tr><td>LiDAR 지도 비교 둘째 팔 (DRN-261223-06)<br><span class="muted">7×7, 가까운 점 우선</span></td><td>hinton</td><td>32 / 40 epoch. 끝나면 셋째 팔(7×7 최댓값)</td></tr>
+      <tr><td>전용 인코더를 따로 학습 (DRN-261225-01)<br><span class="muted">지금 인코더 · 무작위 고정 대조 · ConvNeXt-T 무작위 초기화 · DINOv3 ConvNeXt-T 사전학습</span></td><td>amphibious-demo</td><td>22시 기준: 지금 인코더 팔 셋은 끝남(10.70 · 10.40, 무작위 고정 대조 5.42). 무작위 초기화 ConvNeXt 팔은 두 시드 모두 학습이 발산해(손실 2.1 → 30 이상) 학습률을 낮춘 설정으로 한 번 다시 돌림. 사전학습 ConvNeXt 팔은 정상 진행 중(손실 1.69 → 0.65)</td></tr>
+      <tr><td>LiDAR 지도 비교 둘째 팔 (DRN-261223-06)<br><span class="muted">7×7, 가까운 점 우선</span></td><td>hinton</td><td>18:45 기준 32 / 40 epoch. 끝나면 셋째 팔(7×7 최댓값)</td></tr>
       <tr><td>결합 측정 도구 수정</td><td>이 세션</td><td>도구 수정 완료. 학습과 진단이 끝나면 새 도구로 재도록 예약됨</td></tr>
     </tbody>
   </table></div>
@@ -408,7 +408,7 @@ table.wide{min-width:40rem}
       <tr><td>분석 문서와 사전 기준</td><td class="num">.claude_logs/tasks/DRN-261223-05 · 261224-02 · 261224-03 · 261223-02 · 261223-07 · 261223-01 · 261225-01</td></tr>
     </tbody>
   </table></div>
-  <p class="note">이 페이지의 점수는 원본 결과 파일에서 다시 계산했거나 로그에서 직접 읽은 값입니다. 5 · 7 · 8절의 확인 · 결합 · 보정 측정은 이 세션이 CPU 에서 계산했고, 6절은 monitoring 세션이 잰 값입니다. 시드는 모두 하나이고, 4센서 공식 val 의 시드 간 표준편차는 과거 3시드에서 0.14 였습니다.</p>
+  <p class="note">이 페이지의 점수는 원본 결과 파일에서 다시 계산했거나 로그에서 직접 읽은 값입니다. 5 · 7 · 8절의 확인 · 결합 · 보정 측정은 이 세션이 CPU 에서 계산했고, 6절은 monitoring 세션이 잰 값입니다. 따로 학습한 인코더의 점수와 학습 상태(5절 · 10절)는 monitoring 세션의 보고값입니다. 2 ~ 4절과 9절에서 비교한 모델은 모두 시드 하나이고, 4센서 공식 val 의 시드 간 표준편차는 과거 3시드에서 0.14 였습니다.</p>
 </section>
 
 </div>
