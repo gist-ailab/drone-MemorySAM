@@ -57,6 +57,10 @@ def parse_args():
     ap.add_argument('--batch', type=int, default=16384)
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--dump', default=None,
+                    help='화소 자료를 npz 로 저장(기준 logits · 라벨 · 겹 · 조건 · 추가 모델의 logits 격자). 도구 보정용')
+    ap.add_argument('--gather-only', action='store_true',
+                    help='다시 읽기 학습을 건너뛰고 자료만 모은다(--dump 와 함께 쓴다)')
     ap.add_argument('--device', default='cuda', choices=['cuda', 'cpu'])
     return ap.parse_args()
 
@@ -308,7 +312,18 @@ def main():
                   flush=True)
         dump()
 
-    record('base', base_feat)
+    # [보정용 저장] 기준 logits(valid 화소) · 라벨 · 영상별 겹 · 조건 · valid 위치. 추가 모델은 아래에서 더한다.
+    dumpd = None
+    if args.dump:
+        dumpd = {'base': base_feat.half().numpy(), 'y': y_all.numpy().astype(np.uint8),
+                 'nv': np.asarray(nv, np.int64),
+                 'valid_pos': torch.cat(base['valid_pos']).numpy().astype(np.int32),
+                 'files': np.asarray([str(f) for f in files]), 'fold': np.asarray(folds, np.int16),
+                 'cell': np.asarray(base['cell']), 'partner': np.asarray(partner, np.int32),
+                 'side': np.int32(args.side), 'px_stride': np.int32(args.px_stride)}
+
+    if not args.gather_only:
+        record('base', base_feat)
 
     extras = [parse_extra(e) for e in args.extra]
     for prov in extras:
@@ -316,6 +331,14 @@ def main():
         print(f"[VARIANT] gather extra {name}", flush=True)
         full, logit_argmax = gather_extra(prov, args.root, args.side, args.px_stride,
                                           n, device, files, base['label_head3'])
+        if dumpd is not None:
+            # 영상별 격자 전체의 logits 부분만 저장한다(n, 격자, 19). 대조 짝을 바꿔 가며 보정할 수 있게.
+            dumpd['full_' + name] = torch.stack([f[:, :NC] for f in full]).numpy()
+            np.savez(args.dump, **dumpd)
+            print(f"[DUMP] {name} → {args.dump}", flush=True)
+        if args.gather_only:
+            del full, logit_argmax
+            continue
         # base+name: 같은 영상의 추가 출력을 valid 위치에서 뽑아 붙인다.
         extra_same = torch.cat([full[i][base['valid_pos'][i]].float() for i in range(n)])
         extra_null = torch.cat([full[partner[i]][base['valid_pos'][i]].float() for i in range(n)])
@@ -343,7 +366,10 @@ def main():
         dump()
         del full, logit_argmax, extra_same, extra_null
 
-    dump()
+    if dumpd is not None:
+        np.savez(args.dump, **dumpd)
+    if not args.gather_only:
+        dump()
     print('STACK_DONE', flush=True)
 
 

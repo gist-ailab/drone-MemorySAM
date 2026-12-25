@@ -6,6 +6,7 @@
 # 사용: GPU=0 MUSES=<MUSES 폴더> OUT=<결과 폴더> SP_CKPT=<4센서 단일 패스 s2 체크포인트> L2_CKPT=<LiDAR 단독 + 전용 인코더(L2) 체크포인트> \
 #       bash scripts/runs/run_sparse_standalone.sh [preflight|ref4|train|diag|stack4|stackL|all]
 #   preflight = 본 실행 전에 도구 넷을 작은 크기로 끝까지 돌려 보는 확인(수 분, all 에 포함되지 않음). 결과는 $OUT/preflight/ 에만 쓴다.
+#   STACK_ARGS="..." 는 다시 읽기 도구(ref4 · stack4 · stackL)에 그대로 덧붙는 인자다(예: STACK_ARGS="--dump <파일.npz> --gather-only").
 #   SP2_CKPT=<4센서 단일 패스 다른 시드(s3) 체크포인트> 는 선택이다(같은 정보를 가진 다른 모델을 붙였을 때의 이득 = 앙상블 효과의 참고값).
 #   PAR=2 면 학습을 두 개씩 함께 돌린다(모델이 작아 한 GPU 에 여러 개가 들어간다). DRY=1 이면 명령만 출력한다. 끝난 단계는 건너뛴다.
 #   팔 C 는 HF 캐시에 timm/convnext_tiny.dinov3_lvd1689m 이 있어야 한다(없으면 그 팔만 실패로 남기고 나머지는 진행).
@@ -70,7 +71,7 @@ if [ "$STAGE" = ref4 ] || [ "$STAGE" = all ]; then
     [ -n "$SP2_CKPT" ] && R+=(--extra "fused_other_seed=reliadino:${SP_CFG}:${SP2_CKPT}")
     say "ref4 시작"
     run "$OUT/stack_4sensor_ref.log" "$PY" tools/stack_complement.py --base-cfg "$SP_CFG" --base-ckpt "$SP_CKPT" "${R[@]}" \
-        --root "$MUSES" --out "$OUT/stack_4sensor_ref.json" || fail=1
+        --root "$MUSES" --out "$OUT/stack_4sensor_ref.json" ${STACK_ARGS:-} || fail=1
     say "ref4 끝"
   else fail=1
   fi
@@ -114,7 +115,7 @@ if [ "$STAGE" = stack4 ] || [ "$STAGE" = all ]; then
     mapfile -t E < <(extras --extra "standalone:")
     say "stack4 시작"
     run "$OUT/stack_4sensor.log" "$PY" tools/stack_complement.py --base-cfg "$SP_CFG" --base-ckpt "$SP_CKPT" "${E[@]}" \
-        --root "$MUSES" --out "$OUT/stack_4sensor.json" || fail=1
+        --root "$MUSES" --out "$OUT/stack_4sensor.json" ${STACK_ARGS:-} || fail=1
     say "stack4 끝"
   else fail=1
   fi
@@ -128,7 +129,7 @@ if [ "$STAGE" = stackL ] || [ "$STAGE" = all ]; then
     mapfile -t E < <(extras --extra "standalone:")
     say "stackL 시작"
     run "$OUT/stack_lidar.log" "$PY" tools/stack_complement.py --base-cfg "$L2_CFG" --base-ckpt "$L2_CKPT" --base-sparse-off "${E[@]}" \
-        --root "$MUSES" --out "$OUT/stack_lidar.json" || fail=1
+        --root "$MUSES" --out "$OUT/stack_lidar.json" ${STACK_ARGS:-} || fail=1
     say "stackL 끝"
   fi
 fi
