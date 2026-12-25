@@ -35,7 +35,9 @@ header.top{padding-bottom:var(--ld-space-7);border-bottom:1px solid var(--ld-bor
 section{padding-block:var(--ld-space-8);border-bottom:1px solid color-mix(in srgb,var(--ld-border) 45%,transparent)}
 section:last-of-type{border-bottom:0}
 .num{font-family:var(--mono);font-variant-numeric:tabular-nums}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14.5rem),1fr));gap:var(--ld-space-5);margin-top:var(--ld-space-7)}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ld-space-5);margin-top:var(--ld-space-7)}
+@media (max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:520px){.stats{grid-template-columns:1fr}}
 .stat{min-width:0;background:var(--ld-surface);border-radius:var(--ld-radius-sm);padding:var(--ld-space-6)}
 .stat b{display:block;font-family:var(--mono);font-size:1.55rem;line-height:1.2;font-weight:500;color:var(--ld-accent)}
 .stat span{display:block;font-size:0.9rem;margin-top:var(--ld-space-3)}
@@ -110,14 +112,16 @@ table.wide{min-width:40rem}
 <div class="wrap">
 
 <header class="top">
-  <div class="eyebrow">MUSES · DELIVER 멀티센서 분할 &nbsp;|&nbsp; 2026-12-24 ~ 25, 25일 22시 기준</div>
+  <div class="eyebrow">MUSES · DELIVER 멀티센서 분할 &nbsp;|&nbsp; 2026-12-24 ~ 26, 26일 01시 기준</div>
   <h1>희소 센서를 더 잘 읽게 하면 멀티센서 점수가 오르는가</h1>
-  <p class="lede">LiDAR 처럼 빈 곳이 많은 센서를 더 잘 읽게 하는 수정을 세 군데(지도 만들기, 크기 줄이기, 전용 인코더)에 넣어 봤습니다. LiDAR 만 쓸 때의 점수는 매번 올랐지만, 센서를 모두 쓸 때의 점수는 오르지 않았습니다. 전용 인코더는 함께 학습했을 때 아무것도 배우지 못했고, 지금은 따로 학습시켜 확인하는 중입니다. 센서 정보는 DINOv3 에 들어갈 때가 아니라 블록 6 을 지난 뒤에 줄어들며, 그 정보를 되돌려 붙여도 클래스 구분은 나아지지 않았습니다.</p>
+  <p class="lede">LiDAR 처럼 빈 곳이 많은 센서를 더 잘 읽게 하는 수정을 세 군데(지도 만들기, 크기 줄이기, 전용 인코더)에 넣어 봤습니다. LiDAR 만 쓸 때의 점수는 매번 올랐지만, 센서를 모두 쓸 때의 점수는 오르지 않았습니다. 전용 인코더는 함께 학습했을 때 아무것도 배우지 못했습니다. 따로 학습하면 사전학습 ConvNeXt 는 LiDAR 만으로 47.75 까지 배우지만, 그 예측을 4센서 예측에 더해도 얻는 것이 없었습니다(26일 01시 중간 결과). 센서 정보는 DINOv3 에 들어갈 때가 아니라 블록 6 을 지난 뒤에 줄어들며, 그 정보를 되돌려 붙여도 클래스 구분은 나아지지 않았습니다.</p>
   <div class="stats">
     <div class="stat"><b>+2.3 ~ +3.0</b><span>LiDAR 만 남겼을 때의 점수</span><small>4센서 모델, 48.9 → 51.2 ~ 51.9</small></div>
     <div class="stat"><b>−0.29 ~ +0.11</b><span>센서를 모두 썼을 때의 점수</span><small>기준 82.06 대비. 진행 기준은 +0.30</small></div>
-    <div class="stat"><b>82.48 → 82.46</b><span>전용 인코더를 껐을 때</span><small>꺼도 예측의 99.8% 가 같습니다</small></div>
-    <div class="stat"><b>+0.00</b><span>LiDAR 단독 모델의 예측을 4센서 예측에 더했을 때</span><small>같은 방법으로 다른 시드를 더하면 +0.53</small></div>
+    <div class="stat"><b>82.48 → 82.46</b><span>함께 학습한 전용 인코더를 껐을 때</span><small>꺼도 예측의 99.8% 가 같습니다</small></div>
+    <div class="stat"><b>47.75</b><span>사전학습 ConvNeXt 를 따로 학습한 LiDAR 단독 점수</span><small>지금 인코더는 10.7, 무작위 초기화는 발산</small></div>
+    <div class="stat"><b>+0.00</b><span>LiDAR 단독 예측을 4센서 예측에 더했을 때</span><small>단독 61.2 · 47.8 두 모델 모두. 다른 시드를 더하면 +0.53</small></div>
+    <div class="stat"><b>65.34</b><span>새 LiDAR 지도의 LiDAR 단독 점수</span><small>7×7 가까운 점 우선. 기준 56.56 대비 +8.78, 4센서 학습 등록</small></div>
   </div>
   <p class="note">점수는 모두 mIoU(클래스별 겹침 비율의 평균, 100점 만점)입니다. 따로 적지 않으면 MUSES 공식 val 250장, 4센서 = RGB · LiDAR · event · radar, 시드 하나의 결과입니다.</p>
 </header>
@@ -145,12 +149,12 @@ table.wide{min-width:40rem}
     <thead><tr><th>실험</th><th>바꾼 것</th><th>결과</th><th>판정 제안</th></tr></thead>
     <tbody>
       <tr><td>LiDAR 만으로 학습한 세 모델<br><span class="muted num">DRN-261222-02</span></td><td>② 축소 규칙, ③ 전용 인코더</td><td>53.52 → 56.56 → 57.01</td><td>축소 규칙은 채택, 전용 인코더는 닫음</td></tr>
-      <tr><td>LiDAR 지도 세 가지 비교<br><span class="muted num">DRN-261223-06</span></td><td>① 움직임 보정, 7×7</td><td>첫 팔 58.55. 둘째 팔 학습 중</td><td>진행 중</td></tr>
+      <tr><td>LiDAR 지도 세 가지 비교<br><span class="muted num">DRN-261223-06</span></td><td>① 움직임 보정, 7×7</td><td>움직임 보정 58.55, 점 7×7 가까운 점 우선 65.34. 셋째 팔 학습 중</td><td>진행 중</td></tr>
       <tr><td>예전 7×7 지도 모델 다시 재기<br><span class="muted num">DRN-261223-07</span></td><td>① (2026-08 에 학습한 4센서 모델)</td><td>LiDAR 만 +11.2, LiDAR 의 몫은 커지지 않음</td><td>"LiDAR 를 더 쓰지 않는다"</td></tr>
       <tr><td>4센서 모델 + 값 보존 축소<br><span class="muted num">DRN-261223-05</span></td><td>② 를 LiDAR · event · radar 에</td><td>81.77 (기준 82.06)</td><td>기각</td></tr>
       <tr><td>4센서 모델 + LiDAR 에만 값 보존 축소<br><span class="muted num">DRN-261224-02</span></td><td>② 를 LiDAR 에만</td><td>81.94</td><td>기각</td></tr>
       <tr><td>4센서 모델 + 센서별 전용 인코더<br><span class="muted num">DRN-261224-03</span></td><td>② + ③ 을 세 센서에</td><td>82.17, 인코더는 꺼도 같음</td><td>시드를 늘리지 않고 닫음</td></tr>
-      <tr><td>전용 인코더를 따로 학습해 확인<br><span class="muted num">DRN-261225-01</span></td><td>③ 을 4센서 모델 없이 단독으로</td><td>학습 7개 중 4개 끝남. 한 팔은 발산해 다시 돌림</td><td>진행 중</td></tr>
+      <tr><td>전용 인코더를 따로 학습해 확인<br><span class="muted num">DRN-261225-01</span></td><td>③ 을 4센서 모델 없이 단독으로</td><td>사전학습 ConvNeXt 47.75, 지금 인코더 10.7. 4센서 예측에 더하면 +0.00 (8절)</td><td>진행 중</td></tr>
       <tr><td>DGFusion 학습 크기 + 값 교환 어댑터<br><span class="muted num">DRN-261223-01</span></td><td>학습 입력 크기, 센서 간 값 교환</td><td>정사각 평가 80.24, 채움 없는 평가 82.81</td><td>보류</td></tr>
       <tr><td>DELIVER 를 DGFusion 입력 처리로<br><span class="muted num">DRN-261223-02</span></td><td>학습 크기 · 센서 크기 조정 · 점 확장</td><td>test 58.26 (기준 59.56)</td><td>기각</td></tr>
     </tbody>
@@ -165,7 +169,7 @@ table.wide{min-width:40rem}
     <div class="panel">
       <div class="chart-title">LiDAR 만으로 학습한 모델: "지금 입력 그대로" 대비 오른 점수 (평가 1536)</div>
       <div class="chart" id="c-lidar-only"></div>
-      <p class="note">괄호는 실제 점수입니다. 마지막 모델은 다른 서버(GPU 종류가 다름)에서 학습했습니다. 전용 인코더를 더한 모델은 인코더를 꺼도 점수가 같아(61.09 → 61.31, 평가 1024), 두 번째 막대와의 차이 +0.45 를 인코더의 효과로 볼 수 없습니다.</p>
+      <p class="note">괄호는 실제 점수입니다. 아래 두 모델은 다른 서버(GPU 종류가 다름)에서 학습했고 monitoring 세션의 보고값입니다. 점을 7×7 로 그리고 가까운 점을 우선한 지도는 움직임 보정만 쓴 지도보다 +6.79 이며 여덟 조건이 모두 올랐습니다(26일 새벽). 전용 인코더를 더한 모델은 인코더를 꺼도 점수가 같아(61.09 → 61.31, 평가 1024), 두 번째 막대와의 차이 +0.45 를 인코더의 효과로 볼 수 없습니다.</p>
     </div>
     <div class="panel">
       <div class="chart-title">4센서 모델에서 LiDAR 만 남겼을 때: 기준 모델 대비 오른 점수</div>
@@ -239,7 +243,7 @@ table.wide{min-width:40rem}
   </div>
   <ul>
     <li>지금의 전용 인코더는 약 36화소만 보고 위치 정보가 없습니다. 비슷한 범위(48화소)의 통계가 9.22 이므로 잘 배워도 그 근처일 것으로 추정합니다. 블록 6 토큰(21.14)과의 비교는 인코더가 DINOv3 를 넘어야 한다는 뜻이 아닙니다. 인코더가 보탤 수 있는 것이 한 칸 안의 세부라면, 그 세부만으로는 클래스 정보가 적다는 점을 보여 줍니다.</li>
-    <li>이 인코더를 4센서 모델 없이 따로 학습시킨 결과, LiDAR 단독 val 점수는 10.70 · 10.40(시드 둘)이고 인코더를 무작위로 고정한 대조는 5.42 입니다(25일 22시 monitoring 세션 보고). 따로 학습하면 무작위보다는 높지만, 같은 입력으로 동결 DINOv3 경로가 내는 61 과는 거리가 큽니다. "배웠는가"의 판정은 특징을 직접 재는 측정 뒤에 합니다.</li>
+    <li>이 인코더를 4센서 모델 없이 따로 학습시킨 결과는 8절에 있습니다. LiDAR 단독 val 점수는 10.70 · 10.40 이고 인코더를 무작위로 고정한 대조는 5.42 입니다. 무작위보다는 높지만, 같은 입력으로 동결 DINOv3 경로가 내는 61 과는 거리가 큽니다.</li>
   </ul>
 </section>
 
@@ -322,7 +326,48 @@ table.wide{min-width:40rem}
 </section>
 
 <section id="s8">
-  <h2>8. 측정 도구를 고친 일</h2>
+  <h2>8. 전용 인코더를 따로 학습하면 배우는가, 그리고 보탬이 되는가</h2>
+  <p>함께 학습한 전용 인코더는 무너졌습니다(4절). 원인이 학습 방식인지 보려고, 인코더를 4센서 모델 없이 LiDAR 만으로 따로 학습했습니다. 그리고 그렇게 배운 인코더의 예측이 4센서 예측에 없는 정보를 갖는지를 7절과 같은 방법으로 쟀습니다. 26일 01시의 중간 결과입니다. 판정은 서버 측정이 끝난 뒤에 합니다.</p>
+  <div class="table-wrap"><table class="wide">
+    <thead><tr><th>따로 학습한 인코더</th><th class="n">LiDAR 단독 val mIoU</th><th>상태</th></tr></thead>
+    <tbody>
+      <tr><td>지금 인코더(0.48M)</td><td class="n">10.70 · 10.40</td><td>두 시드 끝남</td></tr>
+      <tr><td>지금 인코더를 무작위로 고정하고 머리만 학습 (대조)</td><td class="n">5.42</td><td>끝남</td></tr>
+      <tr><td>ConvNeXt-T 앞 3단(12.5M), 무작위 초기화</td><td class="n">3.85 · 1.11</td><td>두 시드 모두 학습이 발산</td></tr>
+      <tr><td>위와 같고 학습률만 3e-4 → 1e-4 로 낮춤</td><td class="n">epoch 9 에 1.11</td><td>다시 발산 중(손실 1.96 → 9.63). 등록한 규칙대로 더 돌리지 않음</td></tr>
+      <tr class="hl"><td>ConvNeXt-T 앞 3단, DINOv3 사전학습에서 시작</td><td class="n">47.75</td><td>첫 시드 끝남. 둘째 시드는 epoch 9 에 31.64 로 진행 중</td></tr>
+      <tr><td>참고: 동결 DINOv3 ViT-L + LoRA 로 LiDAR 를 읽는 모델(2절)</td><td class="n">61.2</td><td>같은 화소 표본에서 잰 값</td></tr>
+    </tbody>
+  </table></div>
+  <ul>
+    <li>지금 인코더도 따로 학습하면 무작위 고정보다는 높습니다(10.7 대 5.4). 함께 학습할 때 무너진 데에는 학습 방식의 몫이 있다는 쪽의 결과입니다.</li>
+    <li>넓게 보는 ConvNeXt 는 사전학습에서 시작하면 LiDAR 만으로 47.75 까지 배웁니다. 무작위 초기화에서는 두 설정 모두 학습되지 않았습니다.</li>
+  </ul>
+
+  <h3>따로 학습한 인코더의 예측과 특징</h3>
+  <p>4절과 같은 영상 세 장입니다. 윗줄은 예측, 아랫줄은 특징입니다. 사전학습 ConvNeXt 의 특징에는 도로 · 건물 · 식생의 구획이 드러나고, 지금 인코더의 특징은 여전히 점이 있는 영역을 따라갑니다.</p>
+  <!--__SA__-->
+
+  <h3>그 예측을 4센서 예측에 더하면</h3>
+  <div class="table-wrap"><table class="wide">
+    <thead><tr><th>4센서 예측(81.55)에 더한 것</th><th class="n">단독 점수</th><th class="n">비중을 골라 더함</th><th class="n">비중을 학습해 더함</th><th class="n">정보 없는 대조</th><th class="n">화소마다 고르는 상한</th></tr></thead>
+    <tbody id="t-sa-4"></tbody>
+  </table></div>
+  <p class="note">"비중을 골라 더함"은 다른 녹화에서 고른 비중 하나로 더하는 방식, "비중을 학습해 더함"은 두 값(기준의 온도와 추가의 비중)을 다른 녹화에서 맞추는 방식입니다. 대조는 두 방식의 값을 차례로 적었습니다. 통과 기준은 +0.30 이상입니다. 따로 학습한 두 인코더는 첫 시드만 이 PC 의 CPU 로 쟀고, 서버에서 두 시드를 다시 잽니다.</p>
+  <div class="table-wrap"><table class="wide">
+    <thead><tr><th>LiDAR 단독 DINOv3 예측(61.23)에 더한 것</th><th class="n">비중을 골라 더함</th><th class="n">낮 / 밤</th><th class="n">비중을 학습해 더함</th><th class="n">낮 / 밤</th></tr></thead>
+    <tbody id="t-sa-L"></tbody>
+  </table></div>
+  <ul>
+    <li>47.75 까지 배운 ConvNeXt 인코더의 예측도 4센서 예측에 더해 얻는 것이 없습니다. 7절의 참고값(단독 61.2 인 LiDAR 모델도 +0.00)과 같은 결과입니다.</li>
+    <li>LiDAR 만 있는 상황에서는 다릅니다. 동결 DINOv3 로 읽은 LiDAR 예측에 ConvNeXt 의 예측을 더하면 밤에는 오르고 낮에는 내려, 전체로는 오르지 않았습니다. 미리 정한 기준(+0.5)에는 닿지 않습니다.</li>
+    <li>"화소마다 고르는 상한"은 단독 10.7 인 약한 모델에서 가장 큽니다. 상한은 담긴 정보의 양이 아니라 두 예측이 얼마나 다른가를 반영한다는 뜻이고, 이 값을 이득의 근거로 쓰면 안 됩니다.</li>
+    <li>남은 측정: 서버에서 두 시드의 같은 측정과, 특징을 직접 재는 진단(유효 차원, 토큰 구분력, DINOv3 블록 24 토큰에 붙였을 때의 변화). 01시 50분 무렵 학습이 끝난 뒤 이어집니다.</li>
+  </ul>
+</section>
+
+<section id="s9">
+  <h2>9. 측정 도구를 고친 일</h2>
   <p>7절의 결합 측정은 처음에 2층 분류기로 "두 예측을 함께 넣어 다시 읽는" 방식으로 만들었습니다. 본 측정 전에 참고값을 먼저 재 보니 이 방식이 쓸 수 없는 값을 냈고, 실제 화소 자료를 받아 방식을 바꿨습니다.</p>
   <div class="cols">
     <div class="panel">
@@ -344,8 +389,8 @@ table.wide{min-width:40rem}
   </div>
 </section>
 
-<section id="s9">
-  <h2>9. 같은 기간의 다른 결과</h2>
+<section id="s10">
+  <h2>10. 같은 기간의 다른 결과</h2>
   <div class="cols">
     <div class="panel">
       <div class="chart-title">평가 입력의 모양에 따라 달라지는 점수 (공식 val, 긴 변 1536)</div>
@@ -373,27 +418,28 @@ table.wide{min-width:40rem}
   </div>
 </section>
 
-<section id="s10">
-  <h2>10. 지금 도는 것과 남은 일</h2>
+<section id="s11">
+  <h2>11. 지금 도는 것과 남은 일</h2>
   <div class="table-wrap"><table class="wide">
     <thead><tr><th>실험</th><th>어디</th><th>상태</th></tr></thead>
     <tbody>
-      <tr><td>전용 인코더를 따로 학습 (DRN-261225-01)<br><span class="muted">지금 인코더 · 무작위 고정 대조 · ConvNeXt-T 무작위 초기화 · DINOv3 ConvNeXt-T 사전학습</span></td><td>amphibious-demo</td><td>22시 기준: 지금 인코더 팔 셋은 끝남(10.70 · 10.40, 무작위 고정 대조 5.42). 무작위 초기화 ConvNeXt 팔은 두 시드 모두 학습이 발산해(손실 2.1 → 30 이상) 학습률을 낮춘 설정으로 한 번 다시 돌림. 사전학습 ConvNeXt 팔은 정상 진행 중(손실 1.69 → 0.65)</td></tr>
-      <tr><td>LiDAR 지도 비교 둘째 팔 (DRN-261223-06)<br><span class="muted">7×7, 가까운 점 우선</span></td><td>hinton</td><td>18:45 기준 32 / 40 epoch. 끝나면 셋째 팔(7×7 최댓값)</td></tr>
+      <tr><td>전용 인코더를 따로 학습 (DRN-261225-01)<br><span class="muted">지금 인코더 · 무작위 고정 대조 · ConvNeXt-T 무작위 초기화 · DINOv3 ConvNeXt-T 사전학습</span></td><td>amphibious-demo</td><td>26일 01시: 사전학습 ConvNeXt 둘째 시드와 학습률을 낮춘 재학습(발산 중)이 01시 50분 무렵 끝남. 이어서 서버에서 진단과 결합 측정. 결과는 8절</td></tr>
+      <tr><td>LiDAR 지도 비교 둘째 팔 (DRN-261223-06)<br><span class="muted">7×7, 가까운 점 우선</span></td><td>hinton</td><td>26일 01시: 둘째 팔(7×7 가까운 점 우선) 끝남 65.34. 셋째 팔(7×7 최댓값)은 26일 21시 무렵 끝남</td></tr>
       <tr><td>결합 측정 도구 수정</td><td>이 세션</td><td>도구 수정 완료. 학습과 진단이 끝나면 새 도구로 재도록 예약됨</td></tr>
+      <tr><td>새 LiDAR 지도를 4센서 단일 패스에 넣기 (DRN-261226-01)<br><span class="muted">LiDAR 지도만 7×7 가까운 점 우선으로 교체</span></td><td>빈 RTX 5090</td><td>26일 00:52 등록, 기동 요청함. 학습 약 5.5시간. 기준: 82.36 이상이면 진행, 82.06 이하면 기각</td></tr>
     </tbody>
   </table></div>
   <h3>결정이 필요한 것</h3>
   <ul>
-    <li>MUSES 평가를 채움 없는 방식으로 통일할지 (9절).</li>
+    <li>MUSES 평가를 채움 없는 방식으로 통일할지 (10절).</li>
     <li>판정 제안 22건의 확인. 이 페이지에 나온 것은 기각 3건(DRN-261223-05 · 261224-02 · 261223-02), 닫음 2건(DRN-261224-03 · 261223-07), 나눠서 판정 1건(DRN-261222-02: 축소 규칙은 채택, 전용 인코더는 닫음), 보류 1건(DRN-261223-01)입니다.</li>
     <li>"언제 LiDAR 쪽을 믿을지 가리는 구조"를 다시 볼지 (7절). 예전에 재시도하지 않기로 한 축과 겹칩니다.</li>
   </ul>
-  <p class="todo">TODO: 따로 학습한 인코더의 특징 그림과 세 단계 판정 (학습 완료 필요)<br>TODO: LiDAR 지도 비교의 둘째 · 셋째 팔 분석 (학습 완료 필요)<br>TODO: 고친 측정 도구로 인코더 네 팔 측정 (학습 완료 필요)</p>
+  <p class="todo">TODO: 따로 학습한 인코더의 세 단계 판정 (서버 측정 완료 필요)<br>TODO: LiDAR 지도 비교의 셋째 팔과 4센서 학습 결과 분석 (학습 완료 필요)<br>TODO: 고친 측정 도구로 인코더 네 팔 측정 (학습 완료 필요)</p>
 </section>
 
-<section id="s11">
-  <h2>11. 수치의 출처</h2>
+<section id="s12">
+  <h2>12. 수치의 출처</h2>
   <div class="table-wrap"><table class="wide">
     <thead><tr><th>내용</th><th>원본</th></tr></thead>
     <tbody>
@@ -404,11 +450,13 @@ table.wide{min-width:40rem}
       <tr><td>채움 없는 평가</td><td class="num">NAS analysis_logs/muses_rect_eval_20261224</td></tr>
       <tr><td>DELIVER</td><td class="num">NAS analysis_logs/deliver_dgfmatch_sp_20261224</td></tr>
       <tr><td>결합 측정용 화소 자료, 처음 방식의 결과</td><td class="num">amphibious-demo sparse_standalone_20261225/out (ref4_dump.npz, stack_4sensor_ref*.json, ref4_steps)</td></tr>
+      <tr><td>따로 학습한 인코더의 학습 로그 · 체크포인트 · 결합 측정 (8절)</td><td class="num">amphibious-demo sparse_standalone_20261225/out/train, 이 PC 의 CPU 측정 자료</td></tr>
+      <tr><td>LiDAR 지도 비교 (2절의 아래 두 막대)</td><td class="num">hinton labq/eval/hn_0607_20261224 (monitoring 보고값)</td></tr>
       <tr><td>센서 정보가 남는 정도의 측정 (6절)</td><td class="num">NAS analysis_logs/sensor_info_loss_20261225</td></tr>
       <tr><td>분석 문서와 사전 기준</td><td class="num">.claude_logs/tasks/DRN-261223-05 · 261224-02 · 261224-03 · 261223-02 · 261223-07 · 261223-01 · 261225-01</td></tr>
     </tbody>
   </table></div>
-  <p class="note">이 페이지의 점수는 원본 결과 파일에서 다시 계산했거나 로그에서 직접 읽은 값입니다. 5 · 7 · 8절의 확인 · 결합 · 보정 측정은 이 세션이 CPU 에서 계산했고, 6절은 monitoring 세션이 잰 값입니다. 따로 학습한 인코더의 점수와 학습 상태(5절 · 10절)는 monitoring 세션의 보고값입니다. 2 ~ 4절과 9절에서 비교한 모델은 모두 시드 하나이고, 4센서 공식 val 의 시드 간 표준편차는 과거 3시드에서 0.14 였습니다.</p>
+  <p class="note">이 페이지의 점수는 원본 결과 파일에서 다시 계산했거나 로그에서 직접 읽은 값입니다. 5 · 7 · 8 · 9절의 확인 · 결합 · 보정 측정은 이 세션이 CPU 에서 계산했고, 6절은 monitoring 세션이 잰 값입니다. 따로 학습한 인코더의 학습 점수(8절)는 서버 학습 로그에서 읽었습니다. 2 ~ 4절과 10절에서 비교한 모델은 모두 시드 하나이고, 4센서 공식 val 의 시드 간 표준편차는 과거 3시드에서 0.14 였습니다.</p>
 </section>
 
 </div>
@@ -433,7 +481,7 @@ function hbars(id, rows, o) {
 }
 // 2절
 const L0 = D.lidarOnly[0];
-hbars('c-lidar-only', D.lidarOnly.slice(1).map(r => ({ label: r.label, v: +(r.a - L0.a).toFixed(2), note: `(${r.a.toFixed(2)})`, c: 3 })), { min: 0, max: 7.2, signed: true });
+hbars('c-lidar-only', D.lidarOnly.slice(1).map(r => ({ label: r.label, v: +(r.a - L0.a).toFixed(2), note: `(${r.a.toFixed(2)})`, c: 3 })), { min: 0, max: 14.5, signed: true });
 const F0 = D.four[0], oldBase = (D.old[1].L + D.old[2].L) / 2;
 hbars('c-lidar-cell', D.four.slice(1).map(r => ({ label: r.label, v: +(r.L - F0.L).toFixed(2), note: `(${r.L.toFixed(2)})`, c: 3 }))
   .concat([{ group: '예전 모델 (다른 레시피)' }, { label: '7×7 지도로 학습', v: +(D.old[0].L - oldBase).toFixed(2), note: `(${D.old[0].L.toFixed(2)})`, c: 3 }]), { min: 0, max: 15.5, signed: true });
@@ -480,8 +528,14 @@ const C = D.calib.wsel;
 document.getElementById('t-calib').innerHTML = [['LiDAR 단독 모델의 예측', 'lidar_dinov3', D.weights.oracleLidar], ['4센서 모델의 다른 시드', 'fused_other_seed', D.weights.oracleSeed]].map(([n, k, o]) =>
   `<tr><td>${n}</td><td class="n">${sgn(C[k].d)}</td><td class="n">${sgn(C[k].lo)} ~ ${sgn(C[k].hi)}</td><td class="n">${sgn(C[k + '@other_rec'].d)}</td><td class="n">${sgn(o)}</td></tr>`).join('');
 // 8절
-document.getElementById('t-mlp').innerHTML = D.mlp.map(r => `<tr><td class="n">${r.steps.toLocaleString()}</td><td class="n">${r.base.toFixed(2)}</td><td class="n">${sgn(r.null)}</td><td class="n">${sgn(r.net)}</td></tr>`).join('');
+(function () {
+  const S = D.sa, f = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2);
+  document.getElementById('t-sa-4').innerHTML = S.stack4.map((r, i) => `<tr${i === 1 ? ' class="hl"' : ''}><td>${r.label}</td><td class="n">${r.alone.toFixed(2)}</td><td class="n">${f(r.wsel.d)}</td><td class="n">${f(r.mix.d)}</td><td class="n">${f(r.wsel.null)} / ${f(r.mix.null)}</td><td class="n">${f(r.oracle)}</td></tr>`).join('');
+  document.getElementById('t-sa-L').innerHTML = S.stackL.map((r, i) => `<tr${i === 1 ? ' class="hl"' : ''}><td>${r.label}</td><td class="n">${f(r.wsel.d)}</td><td class="n">${f(r.wsel.day)} / ${f(r.wsel.night)}</td><td class="n">${f(r.mix.d)}</td><td class="n">${f(r.mix.day)} / ${f(r.mix.night)}</td></tr>`).join('');
+})();
 // 9절
+document.getElementById('t-mlp').innerHTML = D.mlp.map(r => `<tr><td class="n">${r.steps.toLocaleString()}</td><td class="n">${r.base.toFixed(2)}</td><td class="n">${sgn(r.null)}</td><td class="n">${sgn(r.net)}</td></tr>`).join('');
+// 10절
 (function () {
   const lo = 79, hi = 83.6, x = v => (v - lo) / (hi - lo) * 100;
   document.getElementById('c-pad').innerHTML = D.pad.map(r => {

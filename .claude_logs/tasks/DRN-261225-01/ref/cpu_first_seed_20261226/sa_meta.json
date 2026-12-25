@@ -1,0 +1,86 @@
+{
+ "night_lidar": {
+  "A": {
+   "ev": [
+    44.7,
+    15.4,
+    8.6
+   ],
+   "eff_rank": 7.3,
+   "dim": 256,
+   "grid": "64x36",
+   "pred_px_acc": 46.2,
+   "arm": "A",
+   "n_pred_classes": 10
+  },
+  "C": {
+   "ev": [
+    52.5,
+    22.4,
+    7.2
+   ],
+   "eff_rank": 5.3,
+   "dim": 128,
+   "grid": "256x144",
+   "pred_px_acc": 75.7,
+   "arm": "C",
+   "n_pred_classes": 15
+  }
+ },
+ "day_lidar": {
+  "A": {
+   "ev": [
+    40.8,
+    14.9,
+    9.2
+   ],
+   "eff_rank": 8.6,
+   "dim": 256,
+   "grid": "64x36",
+   "pred_px_acc": 43.9,
+   "arm": "A",
+   "n_pred_classes": 9
+  },
+  "C": {
+   "ev": [
+    65.3,
+    16.2,
+    7.0
+   ],
+   "eff_rank": 3.7,
+   "dim": 128,
+   "grid": "256x144",
+   "pred_px_acc": 84.0,
+   "arm": "C",
+   "n_pred_classes": 9
+  }
+ },
+ "median": {
+  "A": {
+   "ev": [
+    47.8,
+    13.3,
+    11.7
+   ],
+   "eff_rank": 6.7,
+   "dim": 256,
+   "grid": "64x36",
+   "pred_px_acc": 39.6,
+   "arm": "A",
+   "n_pred_classes": 9
+  },
+  "C": {
+   "ev": [
+    46.9,
+    18.9,
+    14.0
+   ],
+   "eff_rank": 5.7,
+   "dim": 128,
+   "grid": "256x144",
+   "pred_px_acc": 90.8,
+   "arm": "C",
+   "n_pred_classes": 12
+  }
+ }
+}
