@@ -6,6 +6,7 @@ S6 겹/대조 짝 · S7 다시 읽기 핵심 계산 · S8(--root 있을 때) 단
 실행:
   PYTHONPATH=semseg/models/sam2:. python tools/smoke_sparse_standalone.py
   PYTHONPATH=semseg/models/sam2:. python tools/smoke_sparse_standalone.py --root /mnt/SSD2/dset/MUSES
+임시 파일은 SMOKE_TMP(없으면 시스템 임시 폴더 아래 새 폴더)에 쓴다.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # PYTHONPATH 없이도 돌도록 저장소 루트와 sam2 를 sys.path 앞에 둔다(diag_muses_rect_eval.py 와 같은 방식).
@@ -34,7 +36,8 @@ from tools.sparse_standalone_common import (feat_stats, fit_probe, make_folds,
                                             rec_of, paired_boot, miou_from_conf)
 from tools.stack_complement import fit_predict_reader
 
-TMP = Path('/home/jemo/.claude/jobs/f00bac8d/tmp/worker')
+# 임시 폴더: SMOKE_TMP 가 있으면 그곳, 없으면 시스템 임시 폴더 아래에 새로 만든다(TMPDIR 를 따른다).
+TMP = Path(os.environ.get('SMOKE_TMP') or tempfile.mkdtemp(prefix='smoke_sparse_'))
 FAILS = []
 
 
