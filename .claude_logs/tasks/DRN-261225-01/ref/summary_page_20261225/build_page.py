@@ -12,16 +12,36 @@ four = json.load(open(A + 'info/four.json', encoding='utf-8')); lonly = json.loa
 BL = [0, 1, 3, 6, 12, 18, 24]; SENS = (('lidar', 'LiDAR'), ('event', 'event'), ('radar', 'radar')); PK = ('b24', 'b24+raw', 'b24+raw@shuffled')
 # 따로 학습한 전용 인코더(첫 시드)의 결합 측정: 이 세션의 CPU 계산(tmp/sa_stack)
 sa_meta = json.load(open(A + 'sa_meta.json', encoding='utf-8'))
-s4 = json.load(open(T + 'sa_stack/stack4_AC_s902.json')); sL = json.load(open(T + 'sa_stack/stackL_AC_s902.json'))
-f4 = json.load(open(T + 'sa_stack/fixedw4.json')); fL = json.load(open(T + 'sa_stack/fixedwL.json'))
+# 서버 측정 원본(허브로 옮긴 사본): 단독 인코더 모든 팔 · 두 시드
+SO = '/mnt/SSD2/sparse_standalone_20261225/out/'
+s4 = json.load(open(SO + 'stack_4sensor.json')); sL = json.load(open(SO + 'stack_lidar.json'))
+dg = json.load(open(SO + 'diag.json')); dgB = json.load(open(SO + 'diag_Bstab.json'))
+PR = dict(dg['probe']); PR.update(dgB['probe']); FS = dict(dg['feat_stats_const_effrank_dead']); FS.update(dgB['feat_stats_const_effrank_dead'])
+# 참고값(LiDAR 단독 DINOv3, 4센서 다른 시드)과 상한은 이 세션의 CPU 계산
+s4ref = json.load(open(T + 'sa_stack/stack4_AC_s902.json')); f4 = json.load(open(T + 'sa_stack/fixedw4.json')); f4s = json.load(open(T + 'sa_stack/fixedw4_server.json'))
 def rd(s, reader, name):
     v = s['readers'][reader]; dr = v['delta_raw'][name]; dn = v['delta_raw'][name + '@null']; bt = v['variants'][name]['boot']
-    return {'d': dr['all'], 'day': dr['day'], 'night': dr['night'], 'null': dn['all'], 'lo': bt[1], 'hi': bt[2]}
-SA_NAMES = [('A_s20260902', '지금 인코더, 따로 학습'), ('C_s20260902', '사전학습 ConvNeXt, 따로 학습'), ('lidar_dinov3', '참고: 동결 DINOv3 로 읽는 LiDAR 단독 모델'), ('fused_other_seed', '참고: 4센서 모델의 다른 시드')]
-sa = {'stack4': [{'label': lab, 'alone': f4['extras'][n]['alone']['all'], 'wsel': rd(s4, 'wsel', n), 'mix': rd(s4, 'mix', n), 'oracle': f4['extras'][n]['oracle']['all'],
-                 'fixed': [f4['extras'][n]['fixed_w'][w]['all'] for w in ('0.1', '0.25', '0.5', '1.0', '2.0')], 'who': f4['extras'][n]['who']} for n, lab in SA_NAMES],
-      'stackL': [{'label': lab, 'alone': fL['extras'][n]['alone']['all'], 'wsel': rd(sL, 'wsel', n), 'mix': rd(sL, 'mix', n), 'oracle': fL['extras'][n]['oracle']['all']} for n, lab in SA_NAMES[:2]],
-      'raw4': f4['raw'], 'rawL': fL['raw']}
+    return {'d': dr['all'], 'day': dr['day'], 'night': dr['night'], 'null': dn['all'], 'nullnight': dn['night'], 'lo': bt[1], 'hi': bt[2]}
+ARMS = [('A_s20260902', '지금 인코더, 시드 1'), ('A_s20260821', '지금 인코더, 시드 2'), ('C_s20260902', '사전학습 ConvNeXt, 시드 1'), ('C_s20260821', '사전학습 ConvNeXt, 시드 2')]
+REFS = [('lidar_dinov3', '참고: 동결 DINOv3 로 읽는 LiDAR 단독 모델'), ('fused_other_seed', '참고: 4센서 모델의 다른 시드')]
+sa = {'stack4': [{'label': lab, 'alone': s4['raw_argmax_miou'][n], 'wsel': rd(s4, 'wsel', n), 'mix': rd(s4, 'mix', n), 'oracle': f4s['extras'][n]['oracle']['all'], 'hl': n.startswith('C_')} for n, lab in ARMS]
+                + [{'label': lab, 'alone': f4['extras'][n]['alone']['all'], 'wsel': rd(s4ref, 'wsel', n), 'mix': rd(s4ref, 'mix', n), 'oracle': f4['extras'][n]['oracle']['all'], 'hl': False} for n, lab in REFS],
+      'stackL': [{'label': lab, 'wsel': rd(sL, 'wsel', n), 'mix': rd(sL, 'mix', n), 'hl': n.startswith('C_')} for n, lab in ARMS],
+      'diag': [{'label': lab, 'eff': round(FS[n][1], 2), 'probe': PR['sa:' + n][0], 'rand': PR['sa_rand:' + n][0],
+                'lin': round(PR['b24+sa:' + n + '@lin'][0] - PR['b24@lin'][0], 2), 'linrand': round(PR['b24+sa_rand:' + n + '@lin'][0] - PR['b24@lin'][0], 2),
+                'mlp': round(PR['b24+sa:' + n][0] - PR['b24'][0], 2), 'mlprand': round(PR['b24+sa_rand:' + n][0] - PR['b24'][0], 2), 'hl': n.startswith('C_')} for n, lab in ARMS],
+      'b24': PR['b24'][0], 'b24lin': PR['b24@lin'][0], 'b6': PR['b6'][0], 'raw4': round(s4['raw']['all'], 2), 'rawL': round(sL['raw']['all'], 2)}
+# 새 LiDAR 지도를 넣은 4센서 학습(DRN-261226-01): drone-demo 평가 폴더의 사본에서 읽는다(없으면 '측정 중')
+SN = '/mnt/SSD2/sparse_standalone_20261225/eval_226_01_snapshot/'
+n4 = {'label': '위 + LiDAR 지도를 점 7×7 가까운 점 우선으로 (새 학습)', 'tr': 81.28, 'all': None, 'rect': None, 'sq1024': None, 'noL': None, 'L': None, 'rgb': None, 'hl': True}
+if os.path.exists(SN + 'sr/report.json'):
+    _r = json.load(open(SN + 'sr/report.json'))['results']
+    n4.update(all=round(_r['1536/square']['mIoU_present'], 2), rect=round(_r['1536/rect']['mIoU_present'], 2), sq1024=round(_r['1024/square']['mIoU_present'], 2))
+for _cell, _key in (('img+event+radar', 'noL'), ('lidar', 'L'), ('img', 'rgb')):
+    _p = SN + f'emm_1536/{_cell}/report.json'
+    if os.path.exists(_p): n4[_key] = round(json.load(open(_p))['official_native_1080x1920']['mIoU_present_classes'], 2)
+new4 = [{'label': '기준 단일 패스', 'tr': 80.94, 'all': 82.06, 'rect': 82.25, 'noL': 81.18, 'L': 48.91, 'rgb': 81.17, 'hl': False},
+        {'label': 'LiDAR 에만 값 보존 축소 (한 변수 비교 대상)', 'tr': 80.89, 'all': 81.94, 'rect': 81.86, 'noL': 81.09, 'L': 51.28, 'rgb': 81.23, 'hl': False}, n4]
 info = {'blocks': BL,
         'occ': [{'name': n, 'v': [four['recon_R2'][f'{s}/b{b}']['occ'] for b in BL]} for s, n in SENS],
         'val': [{'name': n, 'v': [four['recon_R2'][f'{s}/b{b}']['val'] for b in BL]} for s, n in SENS],
@@ -86,7 +106,7 @@ DATA = {
         'seed': [0.13, 0.28, 0.42, 0.53, 0.41],
         'oracleLidar': 4.91, 'oracleSeed': 3.01,
     },
-    'info': info, 'sa': sa,
+    'info': info, 'sa': sa, 'new4': new4,
     'who': pred['summary'], 'picked': pred['picked'], 'feat': feat, 'calib': calib, 'raw': round(raw, 2),
     # 2층 분류기 읽기의 흔들림. step 3000 = stack_4sensor_ref.json(직접 읽음), 6000 · 12000 = 측정 세션이 보고한 값
     'mlp': [

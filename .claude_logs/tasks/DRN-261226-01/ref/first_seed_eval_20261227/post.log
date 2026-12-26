@@ -1,0 +1,4 @@
+2026-12-27 00:57:34 start ckpt=/home/ailab-drone-demo/workspace/jemo_maeng/labq/jobs/DRN-261226-01/repo/outputs/ReliaDINO/dronedemo_muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepassSRlidar_mc7near_s2_768/MUSES_ReliaDINO-ViTL16_iler/epoch40_81.28_top1_checkpoint.pth md5=5e09b84e95f0efd965429ba2e11b124e
+2026-12-27 01:14:58 emm img,event,radar rc=0 81.3065
+2026-12-27 01:29:36 RECT_DONE rc=0
+2026-12-27 01:30:46 emm lidar rc=0 60.3697
