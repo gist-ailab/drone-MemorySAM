@@ -31,17 +31,21 @@ sa = {'stack4': [{'label': lab, 'alone': s4['raw_argmax_miou'][n], 'wsel': rd(s4
                 'lin': round(PR['b24+sa:' + n + '@lin'][0] - PR['b24@lin'][0], 2), 'linrand': round(PR['b24+sa_rand:' + n + '@lin'][0] - PR['b24@lin'][0], 2),
                 'mlp': round(PR['b24+sa:' + n][0] - PR['b24'][0], 2), 'mlprand': round(PR['b24+sa_rand:' + n][0] - PR['b24'][0], 2), 'hl': n.startswith('C_')} for n, lab in ARMS],
       'b24': PR['b24'][0], 'b24lin': PR['b24@lin'][0], 'b6': PR['b6'][0], 'raw4': round(s4['raw']['all'], 2), 'rawL': round(sL['raw']['all'], 2)}
-# 새 LiDAR 지도를 넣은 4센서 학습(DRN-261226-01): drone-demo 평가 폴더의 사본에서 읽는다(없으면 '측정 중')
-SN = '/mnt/SSD2/sparse_standalone_20261225/eval_226_01_snapshot/'
-n4 = {'label': '위 + LiDAR 지도를 점 7×7 가까운 점 우선으로 (새 학습)', 'tr': 81.28, 'all': None, 'rect': None, 'sq1024': None, 'noL': None, 'L': None, 'rgb': None, 'hl': True}
-if os.path.exists(SN + 'sr/report.json'):
-    _r = json.load(open(SN + 'sr/report.json'))['results']
-    n4.update(all=round(_r['1536/square']['mIoU_present'], 2), rect=round(_r['1536/rect']['mIoU_present'], 2), sq1024=round(_r['1024/square']['mIoU_present'], 2))
-for _cell, _key in (('img+event+radar', 'noL'), ('lidar', 'L'), ('img', 'rgb')):
-    _p = SN + f'emm_1536/{_cell}/report.json'
-    if os.path.exists(_p): n4[_key] = round(json.load(open(_p))['official_native_1080x1920']['mIoU_present_classes'], 2)
-new4 = [{'label': '기준 단일 패스', 'tr': 80.94, 'all': 82.06, 'rect': 82.25, 'noL': 81.18, 'L': 48.91, 'rgb': 81.17, 'hl': False},
-        {'label': 'LiDAR 에만 값 보존 축소 (한 변수 비교 대상)', 'tr': 80.89, 'all': 81.94, 'rect': 81.86, 'noL': 81.09, 'L': 51.28, 'rgb': 81.23, 'hl': False}, n4]
+# 새 LiDAR 지도를 넣은 4센서 학습(DRN-261226-01) 두 시드: 평가 결과 파일의 허브 사본에서 읽는다(없는 칸은 '측정 중')
+def _run(sn):
+    r = {'all': None, 'rect': None, 'noL': None, 'L': None, 'rgb': None}
+    if os.path.exists(sn + 'sr/report.json'):
+        _r = json.load(open(sn + 'sr/report.json'))['results']; r.update(all=round(_r['1536/square']['mIoU_present'], 4), rect=round(_r['1536/rect']['mIoU_present'], 4))
+    for _cell, _key in (('img+event+radar', 'noL'), ('lidar', 'L'), ('img', 'rgb')):
+        _p = sn + f'emm_1536/{_cell}/report.json'
+        if os.path.exists(_p): r[_key] = round(json.load(open(_p))['official_native_1080x1920']['mIoU_present_classes'], 2)
+    return r
+SN1 = '/mnt/SSD2/sparse_standalone_20261225/eval_226_01_snapshot/'; SN2 = '/mnt/SSD2/sparse_standalone_20261225/eval_226_01_s3_snapshot/'
+new4 = [{'grp': 'base', 'label': '기준 단일 패스, 시드 1', 'tr': 80.94, 'all': 82.0555, 'rect': 82.2535, 'noL': 81.18, 'L': 48.91, 'rgb': 81.17, 'hl': False},
+        {'grp': 'base', 'label': '기준 단일 패스, 시드 2', 'tr': 80.54, 'all': 81.9857, 'rect': 81.9975, 'noL': 81.42, 'L': 47.33, 'rgb': 81.27, 'hl': False},
+        {'grp': 'cmp', 'label': 'LiDAR 에만 값 보존 축소, 시드 1 (한 변수 비교 대상)', 'tr': 80.89, 'all': 81.94, 'rect': 81.86, 'noL': 81.09, 'L': 51.28, 'rgb': 81.23, 'hl': False},
+        dict(grp='new', label='위 + 새 LiDAR 지도, 시드 1', tr=81.28, hl=True, **_run(SN1)),
+        dict(grp='new', label='위 + 새 LiDAR 지도, 시드 2', tr=80.95, hl=True, **_run(SN2))]
 info = {'blocks': BL,
         'occ': [{'name': n, 'v': [four['recon_R2'][f'{s}/b{b}']['occ'] for b in BL]} for s, n in SENS],
         'val': [{'name': n, 'v': [four['recon_R2'][f'{s}/b{b}']['val'] for b in BL]} for s, n in SENS],
