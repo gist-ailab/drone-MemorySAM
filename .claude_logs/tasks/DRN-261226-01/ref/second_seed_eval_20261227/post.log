@@ -2,3 +2,9 @@
 2026-12-27 07:50:07 emm img,event,radar rc=0 81.1105
 2026-12-27 08:04:47 RECT_DONE rc=0
 2026-12-27 08:05:57 emm lidar rc=0 58.5619
+2026-12-27 08:14:04 emm img rc=0 80.7934
+2026-12-27 08:22:13 emm img,lidar,radar rc=0 82.8814
+2026-12-27 08:30:21 emm img,lidar,event rc=0 82.8151
+2026-12-27 08:38:29 emm event rc=0 42.8233
+2026-12-27 08:46:36 emm radar rc=0 18.3803
+2026-12-27 08:46:36 ALL_DONE

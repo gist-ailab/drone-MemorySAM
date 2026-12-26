@@ -39,3 +39,10 @@
 - analysis.md 7절에 두 시드 종합과 판정 제안(공식 val 기준 채택)을 적었다. user 확인 전이라 `lab-plan verdict` 는 하지 않았다.
 - test 용 mc7near LiDAR 지도는 허브에 이미 있었다(12-23 에 train · val 과 함께 만든 750장). 묶음을 만들어 배포 폴더에 두었다(`/mnt/SSD2/muses_lidar_input_20261223/maps_mc7near_lidar_test.tar`, md5 90f9ba916b009e5b8ccedeef4c1f8604). 세 장을 열어 1080x1920 uint16 이고 값이 있는 화소가 21.7 ~ 40.4%(표준 지도 3.7 ~ 8.5%)임을 확인했다.
 - 둘째 시드의 남은 결측 칸은 평가 중이다.
+
+## 2026-12-27 08:55 둘째 시드의 결측 칸, 다음 학습 (method)
+
+- manager 가 둘째 시드의 평가 완료(08:46)와 NAS 위치(`analysis_logs/muses_mc7near_4s_s3_20261227/`, 체크포인트 `ckpts/muses_mc7near_4s_20261227/s3_epoch40_80.95_top1.pth`)를 알렸다. report.json 일곱 개에서 결측 칸을 읽어 analysis.md 7절에 넣었다: RGB 만 80.79, event 제거 82.88, radar 제거 82.82, event 만 42.82, radar 만 18.38. 센서별 몫은 LiDAR +1.72 · event −0.05 · radar +0.02.
+- RGB 만 남긴 칸은 두 시드 모두 기준보다 낮다(80.90 · 80.79 대 81.17 · 81.27).
+- manager 가 세 항목(DRN-261225-01 · 261223-06 · 261226-01)의 상태를 evaluating 으로 옮겼고, 이 세션이 judging 으로 올렸다.
+- drone-demo 의 RTX 5090 과 대기열이 비어 있다(08:49).
