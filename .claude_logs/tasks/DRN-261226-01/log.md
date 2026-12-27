@@ -53,3 +53,7 @@
 - config: `configs/amphibious-…A2L9singlepassSRlidar_mc7max_s2_768.yaml` · `…_mc2_s2_768.yaml`. 지도 폴더는 `projected_to_rgb_mc7maxL`(lidar → `../projected_to_rgb_dgf/lidar`) · `projected_to_rgb_mc2L`(lidar → `../projected_to_rgb_mc2/lidar`), event_camera · radar 는 표준 지도의 링크다. 허브에서 로더를 돌려 두 config 모두 LiDAR 만 바뀌는 것을 확인했다(val 2장 · train 1장).
 - 읽는 법(안): 공식 val 정사각 1536 에서 움직임 보정 = mc2 − 81.94, 점 크기 = mc7max − mc2, 겹칠 때의 규칙 = 82.87 − mc7max. 차이 0.30 이상이면 효과로 읽는다. 사전 예측은 mc2 82.0 ~ 82.4, mc7max 82.3 ~ 82.8. 비용은 약 13 GPU시간이다.
 - **등록하지 못했다.** `lab-plan add` 가 DRN-261226-01 과의 중복으로 판정해 거부했다(근거 = 태그). `--force` 는 user 동의가 있을 때만 쓰기로 되어 있어 쓰지 않았고, 태그를 바꿔 다시 넣지도 않았다. user 에게 동의를 묻는다. 그때까지 config 는 준비만 된 상태다.
+
+## 2026-12-27 23:25 요소 분해 두 팔의 등록 (method)
+
+- user 의 직접 동의를 받아 DRN-261227-02 로 강제 등록했다. 계획은 `tasks/DRN-261227-02/plan.md`.
