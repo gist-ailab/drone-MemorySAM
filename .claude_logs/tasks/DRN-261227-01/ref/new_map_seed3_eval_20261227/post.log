@@ -1,0 +1,11 @@
+2026-12-27 14:14:17 cfg=configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepassSRlidar_mc7near_s4_768.yaml
+2026-12-27 14:14:17 start ckpt=/home/ailab-drone-demo/workspace/jemo_maeng/labq/jobs/DRN-261227-01-mc7near/repo/outputs/ReliaDINO/dronedemo_muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepassSRlidar_mc7near_s4_768/MUSES_ReliaDINO-ViTL16_iler//epoch40_80.91_top1_checkpoint.pth md5=5fdf879974707f5422be09ed3a91e0a6
+2026-12-27 14:31:42 emm img,event,radar rc=0 81.2959
+2026-12-27 14:46:22 RECT_DONE rc=0
+2026-12-27 14:47:32 emm lidar rc=0 59.0768
+2026-12-27 14:55:40 emm img rc=0 80.91
+2026-12-27 15:03:49 emm img,lidar,radar rc=0 82.7602
+2026-12-27 15:11:59 emm img,lidar,event rc=0 82.8826
+2026-12-27 15:20:07 emm event rc=0 43.016
+2026-12-27 15:28:15 emm radar rc=0 16.3197
+2026-12-27 15:28:15 ALL_DONE
