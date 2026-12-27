@@ -46,3 +46,10 @@
 - RGB 만 남긴 칸은 두 시드 모두 기준보다 낮다(80.90 · 80.79 대 81.17 · 81.27).
 - manager 가 세 항목(DRN-261225-01 · 261223-06 · 261226-01)의 상태를 evaluating 으로 옮겼고, 이 세션이 judging 으로 올렸다.
 - drone-demo 의 RTX 5090 과 대기열이 비어 있다(08:49).
+
+## 2026-12-27 14:55 후속 제안: 4센서에서 LiDAR 지도의 요소 분해 (등록 대기, method)
+
+- drone-demo 의 RTX 5090 이 15:30 부터 빈다는 알림을 받고, 세 요소 가운데 무엇이 4센서 이득을 만드는지 가르는 두 팔을 준비했다: 점 7x7 최댓값(mc7max, 2026-08 의 시도가 쓴 LiDAR 지도) · 움직임 보정만(mc2). 둘 다 mc7near 팔과 `DATASET.PROJ_DIR` · `SAVE_DIR` 만 다르다.
+- config: `configs/amphibious-…A2L9singlepassSRlidar_mc7max_s2_768.yaml` · `…_mc2_s2_768.yaml`. 지도 폴더는 `projected_to_rgb_mc7maxL`(lidar → `../projected_to_rgb_dgf/lidar`) · `projected_to_rgb_mc2L`(lidar → `../projected_to_rgb_mc2/lidar`), event_camera · radar 는 표준 지도의 링크다. 허브에서 로더를 돌려 두 config 모두 LiDAR 만 바뀌는 것을 확인했다(val 2장 · train 1장).
+- 읽는 법(안): 공식 val 정사각 1536 에서 움직임 보정 = mc2 − 81.94, 점 크기 = mc7max − mc2, 겹칠 때의 규칙 = 82.87 − mc7max. 차이 0.30 이상이면 효과로 읽는다. 사전 예측은 mc2 82.0 ~ 82.4, mc7max 82.3 ~ 82.8. 비용은 약 13 GPU시간이다.
+- **등록하지 못했다.** `lab-plan add` 가 DRN-261226-01 과의 중복으로 판정해 거부했다(근거 = 태그). `--force` 는 user 동의가 있을 때만 쓰기로 되어 있어 쓰지 않았고, 태그를 바꿔 다시 넣지도 않았다. user 에게 동의를 묻는다. 그때까지 config 는 준비만 된 상태다.
