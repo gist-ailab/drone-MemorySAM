@@ -43,11 +43,13 @@ def _run(sn):
 SN1 = '/mnt/SSD2/sparse_standalone_20261225/eval_226_01_snapshot/'; SN2 = '/mnt/SSD2/sparse_standalone_20261225/eval_226_01_s3_snapshot/'; SN3 = '/mnt/SSD2/sparse_standalone_20261225/eval_227_01_s4_snapshot/'
 new4 = [{'grp': 'base', 'label': '기준 단일 패스, 시드 1', 'tr': 80.94, 'all': 82.0555, 'rect': 82.2535, 'noL': 81.18, 'L': 48.91, 'rgb': 81.17, 'hl': False},
         {'grp': 'base', 'label': '기준 단일 패스, 시드 2', 'tr': 80.54, 'all': 81.9857, 'rect': 81.9975, 'noL': 81.42, 'L': 47.33, 'rgb': 81.27, 'hl': False},
-        {'grp': 'base', 'label': '기준 단일 패스, 시드 3 (학습 중)', 'tr': None, 'all': None, 'rect': None, 'noL': None, 'L': None, 'rgb': None, 'hl': False},
+        {'grp': 'base', 'label': '기준 단일 패스, 시드 3', 'tr': 80.51, 'all': 81.9685, 'rect': 81.7936, 'noL': 81.10, 'L': 49.35, 'rgb': 81.17, 'hl': False},
         {'grp': 'cmp', 'label': 'LiDAR 에만 값 보존 축소, 시드 1 (한 변수 비교 대상)', 'tr': 80.89, 'all': 81.94, 'rect': 81.86, 'noL': 81.09, 'L': 51.28, 'rgb': 81.23, 'hl': False},
         dict(grp='new', label='위 + 새 LiDAR 지도, 시드 1', tr=81.28, hl=True, **_run(SN1)),
         dict(grp='new', label='위 + 새 LiDAR 지도, 시드 2', tr=80.95, hl=True, **_run(SN2)),
-        dict(grp='new', label='위 + 새 LiDAR 지도, 시드 3', tr=80.91, hl=True, **_run(SN3))]
+        dict(grp='new', label='위 + 새 LiDAR 지도, 시드 3', tr=80.91, hl=True, **_run(SN3)),
+        {'grp': 'abl', 'label': '요소 분해: 움직임 보정만, 시드 1', 'short': '움직임 보정만', 'tr': 81.18, 'all': 82.1093, 'rect': 82.1826, 'noL': 81.34, 'L': 54.02, 'rgb': 80.98, 'hl': False},
+        {'grp': 'abl', 'label': '요소 분해: 움직임 보정 + 점 7×7 최댓값, 시드 1', 'short': '움직임 보정 + 점 7×7 최댓값', 'tr': 80.98, 'all': 82.0376, 'rect': 82.2701, 'noL': 81.08, 'L': 55.18, 'rgb': 80.78, 'hl': False}]
 info = {'blocks': BL,
         'occ': [{'name': n, 'v': [four['recon_R2'][f'{s}/b{b}']['occ'] for b in BL]} for s, n in SENS],
         'val': [{'name': n, 'v': [four['recon_R2'][f'{s}/b{b}']['val'] for b in BL]} for s, n in SENS],
