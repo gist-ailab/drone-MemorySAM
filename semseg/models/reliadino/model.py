@@ -454,7 +454,10 @@ class ReliaDINO(nn.Module):
                  # [DRN-261222-02] 희소 센서 입력 진단 — 전용 희소 인코더 + 토큰 주입
                  # (default None → 아래 블록이 모듈/RNG 를 전혀 건드리지 않아 forward·
                  # state_dict 가 baseline 과 byte-동일). sparse_inject.py 참조.
-                 sparse_inject: Optional[dict] = None):
+                 sparse_inject: Optional[dict] = None,
+                 # [DRN-261228-02] SPARSE_SPLAT — 희소 센서의 가까운 점 우선 모으기
+                 # (default None → 아래 블록이 모듈/RNG 를 전혀 건드리지 않아 byte-동일).
+                 sparse_splat: Optional[dict] = None):
         super().__init__()
         self.modalities = list(modalities)
         self.num_modalities = len(self.modalities)
@@ -1465,6 +1468,47 @@ class ReliaDINO(nn.Module):
                   f"self_attn={self.fusion.qaf_self_attn_on} r_floor={self.p55_gate.r_floor} "
                   f"gate_params={_gp:,} var_w={self.p55_var_w}", flush=True)
 
+        # [DRN-261228-02] SPARSE_SPLAT — 희소 센서 지도를 "창 안에서 가까운 점 우선"으로
+        # 모으는 학습 층. __init__ 의 가장 마지막에 생성해, off·LEARN false 일 때 다른
+        # 모듈의 초기화 RNG 스트림을 건드리지 않는다(off=모듈 미생성 byte-동일,
+        # LEARN false=state_dict 에 키 없음·RNG 미사용).
+        self.sparse_splat = None
+        self.sparse_splat_apply = 'both'
+        if sparse_splat is not None:
+            from .sparse_splat import SparseSplat
+            _ss_modals = list(sparse_splat.get('MODALS', []))
+            if not _ss_modals:
+                raise ValueError("[SPARSE-SPLAT] MODALS 가 비어 있다.")
+            _ss_idx = []
+            for _nm in _ss_modals:
+                if _nm == 'img' or _nm not in self.modalities:
+                    raise ValueError(
+                        f"[SPARSE-SPLAT] MODALS 의 '{_nm}' 는 DATASET.MODALS"
+                        f"({self.modalities}) 의 비-img 센서여야 한다.")
+                _ss_idx.append(self.modalities.index(_nm))
+            _ss_apply = str(sparse_splat.get('APPLY', 'both'))
+            if _ss_apply not in ('both', 'vit', 'hires'):
+                raise ValueError(
+                    f"[SPARSE-SPLAT] APPLY={_ss_apply!r} 는 both·vit·hires 중 하나여야 한다.")
+            if _ss_apply == 'hires' and self.hires is None:
+                raise ValueError(
+                    "[SPARSE-SPLAT] APPLY=hires 인데 고해상 경로(HIRES_ADAPTER)가 꺼져 있다.")
+            _ss_kernel = int(sparse_splat.get('KERNEL', 5))
+            _ss_key_ch = int(sparse_splat.get('KEY_CH', 0))
+            _ss_beta = float(sparse_splat.get('BETA_INIT', 300.0))
+            _ss_learn = bool(sparse_splat.get('LEARN', True))
+            self.sparse_splat = SparseSplat(
+                modal_indices=_ss_idx, kernel=_ss_kernel, key_ch=_ss_key_ch,
+                beta_init=_ss_beta, learn=_ss_learn)
+            self.sparse_splat_apply = _ss_apply
+            _rank0_ss = (not torch.distributed.is_initialized()
+                         or torch.distributed.get_rank() == 0)
+            if _rank0_ss:
+                print(f"[SPARSE-SPLAT] modals={_ss_modals} kernel={_ss_kernel} "
+                      f"key_ch={_ss_key_ch} beta_init={_ss_beta} learn={_ss_learn} "
+                      f"apply={_ss_apply} params={self.sparse_splat.num_params():,}",
+                      flush=True)
+
     # ── M2: P33._maybe_drop_modality port (zero-input replacement, train only) ─
     def _maybe_drop_modality(self, batched_input):
         if not (self.modal_dropout and self.training):
@@ -2183,23 +2227,34 @@ class ReliaDINO(nn.Module):
         x = self._maybe_drop_modality(batched_input)
         x = self._p42_mask_img(x)                          # [P42-M1] 조건부 img 마스킹
         x = self._p44_local_mask(x)                        # [P44-B3] 국소 img 마스킹
+        # [DRN-261228-02] SPARSE_SPLAT — 가까운 점 우선 모으기. both=백본·고해상 두 경로,
+        # vit=백본 입력만, hires=고해상 입력만 바꾼다. off(None)면 x_enc=x_hi=x 로 baseline.
+        x_enc, x_hi = x, x
+        if self.sparse_splat is not None:
+            xs = self.sparse_splat(x)
+            if self.sparse_splat_apply == 'both':
+                x = xs; x_enc = x_hi = xs
+            elif self.sparse_splat_apply == 'vit':
+                x_enc = xs
+            else:
+                x_hi = xs
         H, W = x[0].shape[-2:]
         if self.p55_capture is not None:
             self.p55_capture.clear()                       # [P55] 블록 버퍼 초기화(순차 forward 캡처)
         self._sga_labels, self._sga_clean = qaf_labels, sga_clean
         try:
-            feats = self._encode_all(x)                    # [P43-T2] taps here
+            feats = self._encode_all(x_enc)                # [P43-T2] taps here
         finally:
             self._sga_labels, self._sga_clean = None, None
         # [DETAIL_BRANCH] 백본과 같은 전처리 입력(마스킹/드롭 반영 후 x)으로 세부
         # 특징을 1회 계산·캐시한다. _decode 두 번(CEFR two-pass)에서 재사용하고,
         # off면 None → _apply_detail_branch 가 no-op. 학습 시 grad 는 _decode(2nd
         # pass)에서 게이트·스템·투영으로 흐른다.
-        self._detail_feats = self.detail(x) if self.detail is not None else None
+        self._detail_feats = self.detail(x_hi) if self.detail is not None else None
         # [HIRES_ADAPTER] 백본과 같은 전처리 입력(마스킹/드롭 반영 후 x)으로 SPM 을 돌리고
         # _encode_all 에서 모은 탭(self._hires_taps)으로 어댑터 출력을 1회 계산·캐시한다.
         # _decode 두 번(CEFR two-pass)에서 재사용, off면 None → _apply_hires_adapter no-op.
-        self._hires_feats = (self.hires(x, self._hires_taps, prior=self._sga_stem_prior)
+        self._hires_feats = (self.hires(x_hi, self._hires_taps, prior=self._sga_stem_prior)
                              if self.hires is not None else None)
         # [BOUNDARY_REFINE/R1] 백본과 같은 전처리 입력(마스킹/드롭 반영 후 x)의 depth
         # 모달을 에지원으로 캐시한다. _decode 두 번(CEFR two-pass)에서 재사용, off면 None.
@@ -2709,6 +2764,8 @@ class ReliaDINO(nn.Module):
         When CEFR is off (cefr_ctx is None) this is byte-identical to the P35/P36-Det
         path. [P36] router->det residual (zero-init) is applied if the router is on.
         """
+        if self.sparse_splat is not None:
+            raise NotImplementedError('[SPARSE-SPLAT] 이 진입점은 지원하지 않는다')
         feats = self._encode_all(list(batched_input))
         # [DETAIL_BRANCH] det pyramid 도 seg 와 동일한 세부 잔차를 받도록 입력에서
         # 세부 특징을 계산·캐시한다(내부 _decode 호출과 최종 pyramid 모두 소비).
@@ -2773,6 +2830,8 @@ class ReliaDINO(nn.Module):
         is taken under no_grad so det loss never trains the seg head; the M2F
         decoder, in_proj, query, cls_head and box_head train through cls+box loss.
         """
+        if self.sparse_splat is not None:
+            raise NotImplementedError('[SPARSE-SPLAT] 이 진입점은 지원하지 않는다')
         feats = self._encode_all(list(batched_input))
         # [DETAIL_BRANCH] feat_s4(내부 _decode)가 seg 와 같은 세부 잔차를 받도록 캐시.
         self._detail_feats = (self.detail(list(batched_input))
@@ -2855,6 +2914,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
     uba = mc.get('UNIBAL_ADAPTIVE', {}) or {}          # [P52] UniBal λ_u,m 컨트롤러
     mdrop = mc.get('MODAL_DROPOUT', {}) or {}
     sinj = mc.get('SPARSE_INJECT', {}) or {}           # [DRN-261222-02] 희소 센서 주입
+    ssp = mc.get('SPARSE_SPLAT', {}) or {}             # [DRN-261228-02] 가까운 점 우선 모으기
     modals = cfg['DATASET']['MODALS']
     if (bool(mdrop.get('ENABLE', False))
             and str(((mc.get('SGA', {}) or {}).get('REL_HEAD', 'none'))).lower() != 'none'
@@ -3152,4 +3212,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         # [DRN-261222-02] 희소 센서 주입 (기본 OFF → ENABLE 참일 때만 dict 전달,
         # 아니면 None → 모듈 미생성·byte-동일)
         sparse_inject=(sinj if sinj.get('ENABLE', False) else None),
+        # [DRN-261228-02] SPARSE_SPLAT (기본 OFF → ENABLE 참일 때만 dict, 아니면 None
+        # → 모듈 미생성·byte-동일)
+        sparse_splat=(ssp if ssp.get('ENABLE', False) else None),
     )

@@ -1932,6 +1932,21 @@ def main(cfg, gpu, save_dir, logger):
                         logger.info(print_iou(epoch, ious, miou, acc, macc, class_names))
                 logger.info(f"[Val] epoch:{epoch+1}  mIoU: {miou:.4f}  "
                             f"Best: {best_mIoU:.4f} (ep{best_epoch})\n     IoU: {iou_str}")
+                # [DRN-261228-02] SPARSE_SPLAT 진단 — 모듈이 있을 때만 센서별 한 줄.
+                _ss = getattr(_core, 'sparse_splat', None)
+                if _ss is not None:
+                    _ss_stats = _ss.stats()
+                    if isinstance(_ss_stats.get('beta'), dict) or 'beta' not in _ss_stats:
+                        for _si, _sd in _ss_stats.items():
+                            logger.info(
+                                f"[SPARSE-SPLAT] epoch={epoch+1} {_si}: "
+                                f"beta={_sd['beta']:.3f} "
+                                f"kernel_center={_sd['kernel_center']:.4f} "
+                                f"kernel_min={_sd['kernel_min']:.4f} "
+                                f"score_w_norm={_sd['score_w_norm']:.4e}")
+                    else:
+                        logger.info(f"[SPARSE-SPLAT] epoch={epoch+1} "
+                                    f"beta={_ss_stats['beta']:.3f}")
                 if wandb_enabled:
                     wlog = {'epoch': epoch + 1, 'val/mIoU': miou, 'val/best_mIoU': best_mIoU}
                     wlog.update({f'val_iou/{c}': v for c, v in zip(class_names, ious)})
