@@ -28,10 +28,11 @@ LiDAR 지도에서 4센서 점수를 올린 것은 "겹칠 때 가까운 점을 
 
 | 팔 | 바꾼 키 | config | 서버 |
 |---|---|---|---|
-| 주 실험: 두 길 모두 | MODEL.SPARSE_SPLAT(APPLY both) | `configs/amphibious-…A2L9singlepassSRlidar_splat_s2_768.yaml` | RTX 5090(drone-demo, 기준 · 손 지도와 같은 종류) |
+| 주 실험: 두 길 모두 | MODEL.SPARSE_SPLAT(APPLY both) | `configs/amphibious-…A2L9singlepassSRlidar_splat_s2_768.yaml` | RTX 3090(bengio 예정). 처음 계획은 RTX 5090 이었으나 다른 프로젝트 평가가 그 GPU 를 쓰게 됐다(12-28 22:50) |
 | 둘째: ViT 흐름에만 | MODEL.SPARSE_SPLAT(APPLY vit) | `configs/amphibious-…A2L9singlepassSRlidar_splatvit_s2_768.yaml` | lecun RTX 3090(약 16시간) |
 
-- 둘째 팔은 "토큰을 만드는 자리(patch embedding 앞)만으로 충분한가"를 본다. 주 실험과 APPLY 하나만 다르다. GPU 종류가 달라 0.1 안팎의 차이는 읽지 않는다.
+- 둘째 팔은 "토큰을 만드는 자리(patch embedding 앞)만으로 충분한가"를 본다. 주 실험과 APPLY 하나만 다르다. 두 팔은 둘 다 RTX 3090 이라 서로는 그대로 견준다.
+- GPU 종류(결과 전에 적음, 12-29 01시): 견줄 값(81.94 · 82.87)은 RTX 5090 에서 학습한 것이다. 기준 단일 패스는 5090 82.06, 3090 81.99 · 81.97 로 차이가 0.1 이내였다(시드도 다름). 선(82.36 · 82.06)은 그대로 두고, 주 실험의 결과가 선에서 0.15 안(82.21 ~ 82.51 또는 81.91 ~ 82.21)이면 보류로 읽어 같은 팔을 RTX 5090 에서 한 번 더 돌린 뒤 판정한다.
 
 ## 5. 기준 (정본은 lab-plan)
 
