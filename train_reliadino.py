@@ -700,6 +700,8 @@ def main(cfg, gpu, save_dir, logger):
 
     modals = dataset_cfg['MODALS']
     _core = model.module if hasattr(model, 'module') else model
+    if getattr(_core, 'depth_tokens', None) is not None:
+        _core.depth_tokens.stash = True          # [DRN-261229-01] 잔차 비율 로그용(손실·RNG 무관)
     # [P49] P49AIR 에는 융합 트렁크(`fusion`)가 없다 — 아래 RBMA/gate/router 로깅은
     # 이 핸들이 None 이면 통째로 꺼진다. ReliaDINO 계보에서는 `_core.fusion` 과
     # 동일한 객체라 동작이 바뀌지 않는다.
@@ -1932,6 +1934,12 @@ def main(cfg, gpu, save_dir, logger):
                         logger.info(print_iou(epoch, ious, miou, acc, macc, class_names))
                 logger.info(f"[Val] epoch:{epoch+1}  mIoU: {miou:.4f}  "
                             f"Best: {best_mIoU:.4f} (ep{best_epoch})\n     IoU: {iou_str}")
+                # [DRN-261229-01] DEPTH_TOKENS 진단 — 평가 마지막 forward 의 잔차 비율과 투영 노름.
+                _dt = getattr(_core, 'depth_tokens', None)
+                if _dt is not None:
+                    logger.info(f"[DEPTH-TOKENS] epoch={epoch+1} " + " ".join(
+                        f"{_core.modalities[_i]}:ratio={_d['ratio']:.4f},upnorm={_d['upnorm']:.3f}"
+                        for _i, _d in _dt.stats().items()))
                 # [DRN-261228-02] SPARSE_SPLAT 진단 — 모듈이 있을 때만 센서별 한 줄.
                 _ss = getattr(_core, 'sparse_splat', None)
                 if _ss is not None:
