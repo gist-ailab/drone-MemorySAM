@@ -656,7 +656,7 @@ def launch(path, job, alias, gpu, spec):
     elif spec["launcher"] == "tmux":
         name = "labq-" + job["id"]
         ssh(alias, "tmux has-session -t labq 2>/dev/null || tmux new-session -d -s labq")
-        ssh(alias, f"tmux new-window -d -t labq -n {Q(name)} {Q(command)}")
+        ssh(alias, f"tmux new-window -d -t labq: -n {Q(name)} {Q(command)}")
     else:
         ssh(alias, f"setsid nohup bash -lc {Q(command)} >/dev/null 2>&1 < /dev/null &")
     record = dict(job, server=alias, gpu=gpu, code_sha=sha, remote_job_dir=remote,
