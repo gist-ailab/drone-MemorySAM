@@ -457,7 +457,10 @@ class ReliaDINO(nn.Module):
                  sparse_inject: Optional[dict] = None,
                  # [DRN-261228-02] SPARSE_SPLAT — 희소 센서의 가까운 점 우선 모으기
                  # (default None → 아래 블록이 모듈/RNG 를 전혀 건드리지 않아 byte-동일).
-                 sparse_splat: Optional[dict] = None):
+                 sparse_splat: Optional[dict] = None,
+                 # [DRN-261229-01] DEPTH_TOKENS — 희소 센서의 얕은 블록 토큰을 융합 입력에 더한다
+                 # (default None → 모듈/RNG 를 건드리지 않아 byte-동일). depth_tokens.py 참조.
+                 depth_tokens: Optional[dict] = None):
         super().__init__()
         self.modalities = list(modalities)
         self.num_modalities = len(self.modalities)
@@ -1509,6 +1512,44 @@ class ReliaDINO(nn.Module):
                       f"apply={_ss_apply} params={self.sparse_splat.num_params():,}",
                       flush=True)
 
+        # [DRN-261229-01] DEPTH_TOKENS — 지정한 센서의 탭(얕은 블록) 토큰을 그 센서의 마지막
+        # 토큰에 저랭크 잔차로 더해 융합 입력을 만든다. SPARSE_SPLAT 뒤, __init__ 의 가장
+        # 마지막에 생성한다(off 면 미생성 · RNG 미사용 → byte-동일).
+        self.depth_tokens = None
+        if depth_tokens is not None:
+            from .depth_tokens import DepthTokenMixer
+            _dt_modals = list(depth_tokens.get('MODALS', []))
+            if not _dt_modals:
+                raise ValueError("[DEPTH-TOKENS] MODALS 가 비어 있다.")
+            _dt_idx = []
+            for _nm in _dt_modals:
+                if _nm not in self.modalities:
+                    raise ValueError(
+                        f"[DEPTH-TOKENS] MODALS 의 '{_nm}' 가 DATASET.MODALS"
+                        f"({self.modalities})에 없다.")
+                _dt_idx.append(self.modalities.index(_nm))
+            _dt_tap = list(self.encoder.tap_layers)    # 0-indexed 블록
+            if not _dt_tap:
+                raise ValueError("[DEPTH-TOKENS] 탭이 없는 모델이다 — MODEL.TAPS.ENABLE=true 가 필요하다.")
+            if self.cmlc_enable:
+                raise ValueError("[DEPTH-TOKENS] CMLC 와 함께 쓸 수 없다(센서별 탭이 없다).")
+            _dt_blocks = [int(_b) for _b in depth_tokens.get('BLOCKS', [6, 12])]
+            _dt_slots = []
+            for _b in _dt_blocks:                      # 중복 허용(대조 팔 [24, 24])
+                if _b - 1 not in _dt_tap:
+                    raise ValueError(
+                        f"[DEPTH-TOKENS] BLOCKS 의 블록 {_b} 가 탭 목록에 없다 "
+                        f"(탭 1-indexed = {[i + 1 for i in _dt_tap]}).")
+                _dt_slots.append(_dt_tap.index(_b - 1))
+            _dt_rank = int(depth_tokens.get('RANK', 128))
+            self.depth_tokens = DepthTokenMixer(
+                embed_dim=dim, modal_indices=_dt_idx, slots=_dt_slots, rank=_dt_rank)
+            if (not torch.distributed.is_initialized()
+                    or torch.distributed.get_rank() == 0):
+                print(f"[DEPTH-TOKENS] modals={_dt_modals} blocks={_dt_blocks} "
+                      f"slots={_dt_slots} rank={_dt_rank} "
+                      f"params={self.depth_tokens.num_params():,}", flush=True)
+
     # ── M2: P33._maybe_drop_modality port (zero-input replacement, train only) ─
     def _maybe_drop_modality(self, batched_input):
         if not (self.modal_dropout and self.training):
@@ -1617,7 +1658,8 @@ class ReliaDINO(nn.Module):
                    or self.hires is not None
                    # [SGA] taps 배치는 last_taps 사본에 적용하므로 수집이 필요하다
                    # (inblock 은 hook 이 블록 출력을 직접 고쳐 수집과 무관).
-                   or (self._sga_on and self._sga_placement == 'taps'))
+                   or (self._sga_on and self._sga_placement == 'taps')
+                   or self.depth_tokens is not None)          # [DEPTH-TOKENS] 탭을 읽는다
         self.encoder.collect_taps = collect     # don't pay for taps we discard
         _permodal = (self.taps_mode == 'per_modal'
                      and self.taps_proj_permodal is not None)
@@ -1715,6 +1757,9 @@ class ReliaDINO(nn.Module):
         feats, acc = [], None
         for i in range(self.num_modalities):
             feats.append(self.encoder(x[i], i))
+            if self.depth_tokens is not None:
+                # [DEPTH-TOKENS] last_taps 가 다음 센서에서 덮이기 전에 읽는다. 탭 자체는 안 바꾼다.
+                feats[-1] = self.depth_tokens(feats[-1], self.encoder.last_taps, i)
             # encoder.last_taps is overwritten on every call -> accumulate now
             # (summing in place avoids materializing a stacked (M,B,C,h,w)).
             if collect and self.encoder.last_taps:
@@ -2915,6 +2960,7 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
     mdrop = mc.get('MODAL_DROPOUT', {}) or {}
     sinj = mc.get('SPARSE_INJECT', {}) or {}           # [DRN-261222-02] 희소 센서 주입
     ssp = mc.get('SPARSE_SPLAT', {}) or {}             # [DRN-261228-02] 가까운 점 우선 모으기
+    dtk = mc.get('DEPTH_TOKENS', {}) or {}             # [DRN-261229-01] 얕은 블록 토큰 → 융합
     modals = cfg['DATASET']['MODALS']
     if (bool(mdrop.get('ENABLE', False))
             and str(((mc.get('SGA', {}) or {}).get('REL_HEAD', 'none'))).lower() != 'none'
@@ -3215,4 +3261,6 @@ def build_reliadino(cfg: dict, num_classes: int) -> nn.Module:
         # [DRN-261228-02] SPARSE_SPLAT (기본 OFF → ENABLE 참일 때만 dict, 아니면 None
         # → 모듈 미생성·byte-동일)
         sparse_splat=(ssp if ssp.get('ENABLE', False) else None),
+        # [DRN-261229-01] DEPTH_TOKENS (기본 OFF → None → 모듈 미생성·byte-동일)
+        depth_tokens=(dtk if dtk.get('ENABLE', False) else None),
     )

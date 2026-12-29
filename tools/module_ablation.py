@@ -293,6 +293,17 @@ def make_toggles(core, zero_idx=()):
                 _enc._sparse_skip = saved
             return restore
         T['sparse_inject_off'] = _sparse_inject_off
+    # [DRN-261229-01] 얕은 블록 토큰 잔차 ON/OFF — 모듈이 있을 때만 등록한다.
+    _dt = getattr(core, 'depth_tokens', None)
+    if _dt is not None:
+        def _depth_tokens_off():
+            saved = _dt._skip
+            _dt._skip = True
+
+            def restore():
+                _dt._skip = saved
+            return restore
+        T['depth_tokens_off'] = _depth_tokens_off
     return T
 
 
