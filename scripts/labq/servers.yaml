@@ -34,7 +34,7 @@ yeon:
   python: /home/jemo_maeng/anaconda3/envs/MMSS_SAM/bin/python
   pylibs: /SSDb/jemo_maeng/pylibs_p34
   gpu_mem_gb: 24
-  gpus: []   # 2026-12-29 하루 배치 중지(서버 수리, user 지시). 12-30 00:00 부터 접속 · GPU 확인 뒤 [0, 1, 2, 3, 4, 5, 7] 로 복귀(6번은 CUDA 초기화 고장)
+  gpus: [0, 1, 2, 3, 4, 5, 7]
   shared: true
   launcher: tmux
   dset: {MUSES: /SSDb/jemo_maeng/dset/MUSES, DELIVER: /SSDb/jemo_maeng/dset/DELIVER}
