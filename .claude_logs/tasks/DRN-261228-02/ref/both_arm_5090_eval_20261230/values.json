@@ -1,0 +1,13 @@
+{
+ "1024/rect": 81.919,
+ "1024/square": 82.3977,
+ "1536/rect": 82.7679,
+ "1536/square": 82.7784,
+ "emm event": 44.0568,
+ "emm img": 81.5081,
+ "emm img+event+radar": 81.2826,
+ "emm img+lidar+event": 82.7963,
+ "emm img+lidar+radar": 82.9789,
+ "emm lidar": 58.8594,
+ "emm radar": 17.3122
+}
