@@ -1,0 +1,57 @@
+{
+  "ckpt": "/home/ailab-drone-demo/workspace/jemo_maeng/labq/jobs/DRN-261228-02-both-5090/repo/outputs/ReliaDINO/dronedemo_muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepassSRlidar_mc2_splat_s2_768/MUSES_ReliaDINO-ViTL16_iler//epoch40_81.27_top1_checkpoint.pth",
+  "epoch": 40,
+  "n_images": 250,
+  "args": {
+    "cfg": "configs/dronedemo-muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepassSRlidar_mc2_splat_s2_768.yaml",
+    "ckpt": "/home/ailab-drone-demo/workspace/jemo_maeng/labq/jobs/DRN-261228-02-both-5090/repo/outputs/ReliaDINO/dronedemo_muses_rgbelr_P39_1_physaugoff_taps_screen40_A2L9singlepassSRlidar_mc2_splat_s2_768/MUSES_ReliaDINO-ViTL16_iler//epoch40_81.27_top1_checkpoint.pth",
+    "gpu": "0",
+    "dataset_root": "/home/ailab-drone-demo/workspace/jemo_maeng/dset/MUSES",
+    "out": "/home/ailab-drone-demo/workspace/jemo_maeng/labq/eval_DRN-261228-02-both-5090/sr_1536_square",
+    "sides": "1536",
+    "modes": "square",
+    "limit": null,
+    "workers": 4,
+    "conditions": null
+  },
+  "results": {
+    "1536/square": {
+      "side": 1536,
+      "mode": "square",
+      "input_hw": "1536x1536",
+      "n_images": 250,
+      "mIoU_present": 82.7784,
+      "per_class": [
+        97.836,
+        86.6153,
+        93.3542,
+        78.9425,
+        74.8523,
+        65.0287,
+        78.2798,
+        76.0914,
+        90.7136,
+        79.4183,
+        96.9278,
+        73.0833,
+        51.999,
+        93.9985,
+        91.3661,
+        94.376,
+        98.2674,
+        78.0814,
+        73.5583
+      ],
+      "per_condition": {
+        "clear/day": 79.1438,
+        "clear/night": 73.0368,
+        "fog/day": 88.2214,
+        "fog/night": 73.1381,
+        "rain/day": 70.1835,
+        "rain/night": 69.8781,
+        "snow/day": 82.4169,
+        "snow/night": 73.5884
+      }
+    }
+  }
+}
