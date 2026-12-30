@@ -32,6 +32,9 @@ Output: <out>.json + <out>.md
 import argparse, os, sys, json
 from pathlib import Path
 import numpy as np
+import os as _os, sys as _sys
+if '--gpu' in _sys.argv[:-1]:  # torch 를 불러오기 전에 정해야 먹는다. 이미 지정된 GPU 는 덮어쓰지 않는다
+    _os.environ.setdefault('CUDA_VISIBLE_DEVICES', _sys.argv[_sys.argv.index('--gpu') + 1])
 import torch
 import torch.nn.functional as F
 
