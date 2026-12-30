@@ -35,9 +35,9 @@ import numpy as np
 # — --gpu N을 줘도 물리 GPU0에 올라가던 버그). argv에서 --gpu를 먼저 읽어 여기서 export.
 for _i, _a in enumerate(sys.argv):
     if _a == '--gpu' and _i + 1 < len(sys.argv):
-        os.environ['CUDA_VISIBLE_DEVICES'] = sys.argv[_i + 1]
+        os.environ.setdefault('CUDA_VISIBLE_DEVICES', sys.argv[_i + 1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
     elif _a.startswith('--gpu='):
-        os.environ['CUDA_VISIBLE_DEVICES'] = _a.split('=', 1)[1]
+        os.environ.setdefault('CUDA_VISIBLE_DEVICES', _a.split('=', 1)[1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
 import torch
 import torch.nn.functional as F
 
@@ -139,7 +139,7 @@ def main():
     ap.add_argument('--drop-modality', type=int, default=-1,
                     help='[Phase0 P0-A] 이 인덱스 모달 입력을 0으로 → fused 스펙트럼 변화 측정(EBR 억압 판별). 여러 인덱스는 별도 run으로 비교')
     args = ap.parse_args()
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
     import yaml

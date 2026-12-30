@@ -14,7 +14,7 @@ if str(REPO) not in sys.path:
 if '--gpu' in sys.argv:
     index = sys.argv.index('--gpu')
     if index + 1 < len(sys.argv):
-        os.environ['CUDA_VISIBLE_DEVICES'] = sys.argv[index + 1]
+        os.environ.setdefault('CUDA_VISIBLE_DEVICES', sys.argv[index + 1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
 
 import numpy as np
 import torch

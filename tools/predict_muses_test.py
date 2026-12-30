@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 if '--gpu' in sys.argv:
-    os.environ['CUDA_VISIBLE_DEVICES'] = sys.argv[sys.argv.index('--gpu') + 1]
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', sys.argv[sys.argv.index('--gpu') + 1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
 os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
 import cv2                                                          # noqa: E402

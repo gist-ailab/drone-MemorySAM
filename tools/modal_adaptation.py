@@ -144,7 +144,7 @@ def main():
                     help='adapter 를 끈 둘째 forward 건너뛰기(시간 절반). off 관련 필드는 '
                          'JSON null / md "-" — 단독 예측 재기만으로 충분할 때.')
     args = ap.parse_args()
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
     import yaml

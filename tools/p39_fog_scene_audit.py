@@ -54,7 +54,7 @@ def main():
     ap.add_argument('--max-imgs', type=int, default=-1)
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
     import torch

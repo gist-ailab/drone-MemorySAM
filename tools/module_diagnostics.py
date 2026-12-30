@@ -40,7 +40,7 @@ import argparse, os, sys, math, json
 if '--gpu' in sys.argv:
     _gi = sys.argv.index('--gpu')
     if _gi + 1 < len(sys.argv):
-        os.environ['CUDA_VISIBLE_DEVICES'] = sys.argv[_gi + 1]
+        os.environ.setdefault('CUDA_VISIBLE_DEVICES', sys.argv[_gi + 1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
 from pathlib import Path
 import numpy as np
 import torch
@@ -85,7 +85,7 @@ def main():
     args = ap.parse_args()
     # CUDA_VISIBLE_DEVICES was already set from the early argv scan (top of file),
     # before torch imported — this is kept only as a harmless idempotent restate.
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
     import yaml

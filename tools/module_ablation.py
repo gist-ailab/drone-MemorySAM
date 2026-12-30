@@ -331,7 +331,7 @@ def main():
     ap.add_argument('--viz-num', type=int, default=0,
                     help='condition당 N장: toggle 전후 비교 패널 저장 (RGB/GT/pred_base/pred_off/불일치맵)')
     args = ap.parse_args()
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
     import yaml

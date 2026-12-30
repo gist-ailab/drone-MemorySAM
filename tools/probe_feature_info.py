@@ -49,9 +49,9 @@ sys.path.insert(0, str(REPO))
 # CUDA_VISIBLE_DEVICES 는 torch import 전에 argv 에서 선반영(feature_stats 관례).
 for _i, _a in enumerate(sys.argv):
     if _a == '--gpu' and _i + 1 < len(sys.argv):
-        os.environ['CUDA_VISIBLE_DEVICES'] = sys.argv[_i + 1]
+        os.environ.setdefault('CUDA_VISIBLE_DEVICES', sys.argv[_i + 1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
     elif _a.startswith('--gpu='):
-        os.environ['CUDA_VISIBLE_DEVICES'] = _a.split('=', 1)[1]
+        os.environ.setdefault('CUDA_VISIBLE_DEVICES', _a.split('=', 1)[1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
 os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
 DELIVER_COLLAPSE = ['RailTrack', 'Wall', 'Water', 'Bridge', 'TrafficLight']

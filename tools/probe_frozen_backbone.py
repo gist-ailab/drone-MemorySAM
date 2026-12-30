@@ -363,7 +363,7 @@ def main():
     ap.add_argument('--eval-every', type=int, default=2)
     ap.add_argument('--patience', type=int, default=5)
     args = ap.parse_args()
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
 
     if args.stage == 'cache':
         run_cache(args)

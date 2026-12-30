@@ -56,7 +56,7 @@ def sh(cmd, log_path):
 
 def probe_capability(cfg_path, model_path, dataset_root, gpu, split='test'):
     """Build model, forward 1 image, report family + which _last_* hooks are live."""
-    os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu)
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', str(gpu))  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
     import yaml, torch
     sys.path.insert(0, str(REPO))

@@ -68,7 +68,7 @@ sys.path.insert(0, str(REPO))
 
 # CUDA_VISIBLE_DEVICES 는 torch import 전에 argv 에서 선반영 (eval_reliadino_ckpt.py 관례)
 if '--gpu' in sys.argv:
-    os.environ['CUDA_VISIBLE_DEVICES'] = sys.argv[sys.argv.index('--gpu') + 1]
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', sys.argv[sys.argv.index('--gpu') + 1])  # 이미 지정된 GPU 는 덮어쓰지 않는다
 os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
 
 

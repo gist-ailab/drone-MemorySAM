@@ -662,7 +662,7 @@ def main():
     args = ap.parse_args()
 
     # torch 가 CUDA 를 쓰기 전에 가시 장치를 고정한다.
-    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
     import yaml

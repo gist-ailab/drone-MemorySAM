@@ -174,7 +174,7 @@ def main():
                          "Non-3ch modals are min-max normalized to grayscale.")
     args = ap.parse_args()
 
-    os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
+    os.environ.setdefault('CUDA_VISIBLE_DEVICES', args.gpu)  # 이미 지정된 GPU 는 덮어쓰지 않는다
     os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
     out = Path(args.out_dir).expanduser()
     out.mkdir(parents=True, exist_ok=True)
