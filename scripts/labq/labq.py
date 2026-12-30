@@ -761,6 +761,8 @@ def tick(args):
         return free
     for path, job in jobs("queue"):
         order = [x for x in job.get("prefer", []) if x in reg] + [x for x in reg if x not in job.get("prefer", [])]
+        if job.get("only"):  # 짝 비교처럼 GPU 종류를 맞춰야 하는 작업: 이 서버들 밖으로는 내보내지 않는다
+            order = [x for x in order if x in job["only"]]
         candidates = [(s["server"], s["gpu"], True) for s in slots()
                       if s["server"] in order and job["dataset"] in reg[s["server"]]["dset"]
                       and reg[s["server"]]["gpu_mem_gb"] >= job["mem"]
@@ -862,6 +864,7 @@ def main():
     a.add_argument("--mem", type=float, default=24)
     a.add_argument("--dataset")
     a.add_argument("--prefer", default="")
+    a.add_argument("--only", default="", help="이 서버들에만 배치한다(쉼표 구분). 비면 제한 없음")
     a.add_argument("--post")
     a.add_argument("--note", default="")
     a.add_argument("--priority", type=int, default=50)
@@ -902,9 +905,13 @@ def main():
                 raise ValueError("invalid post hook")
             if any(j["id"] == args.id for folder in ("queue", "running") for _, j in jobs(folder)):
                 raise ValueError("duplicate ID")
+            only = [s for s in args.only.split(",") if s]
+            unknown = [s for s in only if s not in registry()]
+            if unknown:
+                raise ValueError(f"unknown server in --only: {unknown}")
             stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
             job = {"id": args.id, "cfg": args.cfg, "mem": args.mem, "dataset": dataset,
-                   "prefer": [s for s in args.prefer.split(",") if s], "post": args.post,
+                   "prefer": [s for s in args.prefer.split(",") if s], "only": only, "post": args.post,
                    "note": args.note, "priority": args.priority, "added": now(), "keep_hold": True}
             write_yaml(STATE / "queue" / f"{args.priority:04d}_{stamp}_{args.id}.yaml", job)
             log(f"queued {args.id}")

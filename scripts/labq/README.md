@@ -5,6 +5,8 @@
 ```bash
 python3 scripts/labq/labq.py sync
 python3 scripts/labq/labq.py add --cfg configs/levine-example.yaml --id EXP-001 --mem 24 --prefer yeon,levine
+# --prefer 는 순서만 정한다. GPU 종류를 맞춰야 하는 짝 비교는 --only 로 서버를 고정한다
+python3 scripts/labq/labq.py add --cfg configs/example.yaml --id EXP-002 --mem 24 --only drone-demo
 python3 scripts/labq/labq.py list
 python3 scripts/labq/labq.py tick
 python3 scripts/labq/labq.py daemon --interval 120
