@@ -218,9 +218,80 @@ def test_M9_passthrough():
     check("M9 비대상 센서는 같은 텐서 객체(is)로 통과", out[0] is x0 and out[1] is not x1)
 
 
+# ── M10~M13: 센서별 설정(DRN-261230-01) ─────────────────────────────────────
+def test_M10_scalar_state_dict():
+    """스칼라 설정의 state_dict 키·모양이 체크포인트와 정확히 같다."""
+    m = SparseSplat([1], kernel=5, beta_init=300.0, learn=True)
+    sd = m.state_dict()
+    exp_keys = ['log_beta.1', 'kernel_logit.1', 'score.1.0.weight',
+                'score.1.0.bias', 'score.1.2.weight', 'score.1.2.bias']
+    exp_shapes = {'log_beta.1': (1,), 'kernel_logit.1': (25,),
+                  'score.1.0.weight': (8, 3, 1, 1), 'score.1.0.bias': (8,),
+                  'score.1.2.weight': (1, 8, 1, 1), 'score.1.2.bias': (1,)}
+    keys_ok = list(sd.keys()) == exp_keys
+    shapes_ok = keys_ok and all(tuple(sd[k].shape) == exp_shapes[k] for k in exp_keys)
+    check("M10 스칼라 설정 state_dict 키 목록·모양이 체크포인트와 일치",
+          keys_ok and shapes_ok, f"keys={list(sd.keys())}")
+
+
+def test_M11_dict_matches_standalone():
+    """dict 설정 센서별 출력이 각 단독 층과 같다(learn=False)."""
+    x1 = unique_key_sparse(12, 12, density=0.05, max_key=0.12, seed=40)
+    x2 = sparse_lidar(3, 12, 12, density=0.08, seed=41).unsqueeze(0)
+    xs = [torch.zeros(1, 3, 12, 12), x1, x2]
+    m = SparseSplat([1, 2], kernel={1: 5, 2: 3}, key_ch={1: 0, 2: None},
+                    beta_init={1: 300.0}, learn=False)
+    out = m(xs)
+    s1 = SparseSplat([1], kernel=5, key_ch=0, beta_init=300.0, learn=False)
+    s2 = SparseSplat([2], kernel=3, key_ch=None, learn=False)
+    o1 = s1(xs)[1]
+    o2 = s2(xs)[2]
+    d1 = (out[1] - o1).abs().max().item()
+    d2 = (out[2] - o2).abs().max().item()
+    check("M11 dict 설정 센서 1·2 출력이 각 단독 층과 |Δ|<1e-6",
+          d1 < 1e-6 and d2 < 1e-6, f"d1={d1:.1e} d2={d2:.1e}")
+
+
+def test_M12_key_none_avg():
+    """key_ch None → 창 안 유효 점 평균. learn=True 초기 출력도 같다. log_beta 키 없음."""
+    x = sparse_lidar(3, 12, 12, density=0.1, seed=50).unsqueeze(0)
+    ref = brute_avg(x, 5)
+    mf = SparseSplat([0], kernel=5, key_ch=None, learn=False)
+    of = mf([x])[0]
+    df = (of - ref).abs().max().item()
+    no_lb_false = (len(mf.state_dict()) == 0)
+    mt = SparseSplat([0], kernel=5, key_ch=None, learn=True)
+    mt.eval()
+    with torch.no_grad():
+        ot = mt([x])[0]
+    dt = (ot - ref).abs().max().item()
+    no_lb_true = ('0' not in mt.log_beta)
+    check("M12 key_ch None → 유효 점 평균(learn F·T 초기)과 |Δ|<1e-5, log_beta 키 없음",
+          df < 1e-5 and dt < 1e-5 and no_lb_false and no_lb_true,
+          f"df={df:.1e} dt={dt:.1e} log_beta_no_key={no_lb_true}")
+
+
+def test_M13_key_none_grad():
+    """key_ch None·learn=True 기울기: kernel_logit·점수 마지막 conv 유한·≠0."""
+    torch.manual_seed(13)
+    x = torch.rand(1, 3, 16, 16)
+    x = x * (torch.rand(1, 1, 16, 16) < 0.5).float()
+    m = SparseSplat([0], kernel=5, key_ch=None, learn=True)
+    m.train()
+    out = m([x])[0]
+    target = torch.rand_like(out)
+    (out * target).sum().backward()
+    kl = m.kernel_logit['0'].grad
+    sc = m.score['0'][-1].weight.grad
+    ok = all(g is not None and torch.isfinite(g).all() and torch.count_nonzero(g) > 0
+             for g in (kl, sc)) and ('0' not in m.log_beta)
+    check("M13 key_ch None·learn=True grad: kernel_logit·score 마지막 conv 유한·≠0", ok)
+
+
 # ── W: 모델 배선 ───────────────────────────────────────────────────────────
 MODALS = ['img', 'depth', 'event', 'lidar']
 LIDAR_IDX = MODALS.index('lidar')
+EVENT_IDX = MODALS.index('event')
 
 
 def _cfg(sparse_splat=None, hires=True, taps=True):
@@ -370,6 +441,59 @@ def test_W6_train_step_grad():
           f"has_grad={some} finite={finite}")
 
 
+def test_W7_per_sensor_wiring():
+    """센서별 dict 배선: lidar 는 log_beta 있고 event(key_ch null)는 없다.
+    forward·backward 통과. dict 에 MODALS 밖 이름이 있으면 ValueError."""
+    ss = {'ENABLE': True, 'MODALS': ['lidar', 'event'],
+          'KERNEL': {'lidar': 5, 'event': 3},
+          'KEY_CH': {'lidar': 0, 'event': None},
+          'BETA_INIT': {'lidar': 300.0}}
+    m = _build(_cfg(sparse_splat=ss))
+    sd = m.state_dict()
+    has_lidar_lb = f'sparse_splat.log_beta.{LIDAR_IDX}' in sd
+    no_event_lb = f'sparse_splat.log_beta.{EVENT_IDX}' not in sd
+    # event 쪽은 kernel_logit·score 는 있어야 한다(거리 항만 없음).
+    event_has_kl = f'sparse_splat.kernel_logit.{EVENT_IDX}' in sd
+    # forward·backward
+    m.train()
+    xs = _lidar_inputs(seed=11)
+    gt = torch.zeros(1, 64, 64, dtype=torch.long)
+    out = m(xs, True, gt_mask=gt)
+    out[0].float().sum().backward()
+    grads = [p.grad for p in m.sparse_splat.parameters()]
+    some = any(g is not None for g in grads)
+    finite = all(torch.isfinite(g).all() for g in grads if g is not None)
+    # MODALS 밖 이름 → ValueError
+    raised = False
+    try:
+        _build(_cfg(sparse_splat={'ENABLE': True, 'MODALS': ['lidar', 'event'],
+                                  'KERNEL': {'depth': 5}}))
+    except ValueError:
+        raised = True
+    ok = (has_lidar_lb and no_event_lb and event_has_kl and some and finite and raised)
+    check("W7 센서별 dict 배선: lidar log_beta 있음·event 없음, fwd/bwd, 밖 이름 ValueError",
+          ok, f"lidar_lb={has_lidar_lb} event_lb={no_event_lb} event_kl={event_has_kl} "
+              f"bwd={some and finite} raises={raised}")
+
+
+def test_W8_scalar_keys_unchanged():
+    """스칼라 설정 모델의 sparse_splat.* 키·모양이 수정 전과 같다(M10 + 접두어)."""
+    on = _build(_cfg(sparse_splat={'ENABLE': True, 'MODALS': ['lidar'], 'LEARN': True}))
+    sd = on.state_dict()
+    li = str(LIDAR_IDX)
+    got = sorted(k for k in sd if k.startswith('sparse_splat.'))
+    exp = {f'sparse_splat.log_beta.{li}': (1,),
+           f'sparse_splat.kernel_logit.{li}': (25,),
+           f'sparse_splat.score.{li}.0.weight': (8, 3, 1, 1),
+           f'sparse_splat.score.{li}.0.bias': (8,),
+           f'sparse_splat.score.{li}.2.weight': (1, 8, 1, 1),
+           f'sparse_splat.score.{li}.2.bias': (1,)}
+    keys_ok = set(got) == set(exp)
+    shapes_ok = keys_ok and all(tuple(sd[k].shape) == s for k, s in exp.items())
+    check("W8 스칼라 설정 모델의 sparse_splat.* 키·모양이 수정 전과 일치",
+          keys_ok and shapes_ok, f"keys={got}")
+
+
 def main():
     torch.set_num_threads(2)
     print("[SPARSE-SPLAT SMOKE]")
@@ -382,12 +506,18 @@ def main():
     test_M7_grad()
     test_M8_autocast()
     test_M9_passthrough()
+    test_M10_scalar_state_dict()
+    test_M11_dict_matches_standalone()
+    test_M12_key_none_avg()
+    test_M13_key_none_grad()
     test_W1_off()
     test_W2_learn_false_frozen()
     test_W3_learn_true_keys()
     test_W4_apply_paths()
     test_W5_zero_lidar_equiv()
     test_W6_train_step_grad()
+    test_W7_per_sensor_wiring()
+    test_W8_scalar_keys_unchanged()
     if _FAILS:
         print(f"FAIL {len(_FAILS)}건: {_FAILS}")
         return 1

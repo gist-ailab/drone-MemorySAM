@@ -1496,9 +1496,36 @@ class ReliaDINO(nn.Module):
             if _ss_apply == 'hires' and self.hires is None:
                 raise ValueError(
                     "[SPARSE-SPLAT] APPLY=hires 인데 고해상 경로(HIRES_ADAPTER)가 꺼져 있다.")
-            _ss_kernel = int(sparse_splat.get('KERNEL', 5))
-            _ss_key_ch = int(sparse_splat.get('KEY_CH', 0))
-            _ss_beta = float(sparse_splat.get('BETA_INIT', 300.0))
+            # [DRN-261230-01] KERNEL·KEY_CH·BETA_INIT 은 스칼라 또는 {센서 이름: 값}
+            # dict. dict 의 이름은 SPARSE_SPLAT.MODALS 안의 센서여야 하며, 인덱스로
+            # 바꿔 SparseSplat 에 넘긴다. 스칼라면 지금처럼 그대로(cast 후) 넘긴다.
+            def _ss_map(_key, _default, _cast, _allow_none):
+                _raw = sparse_splat.get(_key, _default)
+                if isinstance(_raw, dict):
+                    _m = {}
+                    for _nm, _v in _raw.items():
+                        if _nm not in _ss_modals:
+                            raise ValueError(
+                                f"[SPARSE-SPLAT] {_key} 의 '{_nm}' 는 SPARSE_SPLAT.MODALS"
+                                f"({_ss_modals}) 에 없다.")
+                        _ix = self.modalities.index(_nm)
+                        if _v is None:
+                            if not _allow_none:
+                                raise ValueError(
+                                    f"[SPARSE-SPLAT] {_key} 의 '{_nm}' 값은 null 일 수 없다.")
+                            _m[_ix] = None
+                        else:
+                            _m[_ix] = _cast(_v)
+                    return _m
+                if _raw is None:
+                    if _allow_none:
+                        return None
+                    raise ValueError(f"[SPARSE-SPLAT] {_key} 값은 null 일 수 없다.")
+                return _cast(_raw)
+
+            _ss_kernel = _ss_map('KERNEL', 5, int, False)
+            _ss_key_ch = _ss_map('KEY_CH', 0, int, True)
+            _ss_beta = _ss_map('BETA_INIT', 300.0, float, False)
             _ss_learn = bool(sparse_splat.get('LEARN', True))
             self.sparse_splat = SparseSplat(
                 modal_indices=_ss_idx, kernel=_ss_kernel, key_ch=_ss_key_ch,
@@ -1507,9 +1534,14 @@ class ReliaDINO(nn.Module):
             _rank0_ss = (not torch.distributed.is_initialized()
                          or torch.distributed.get_rank() == 0)
             if _rank0_ss:
-                print(f"[SPARSE-SPLAT] modals={_ss_modals} kernel={_ss_kernel} "
-                      f"key_ch={_ss_key_ch} beta_init={_ss_beta} learn={_ss_learn} "
-                      f"apply={_ss_apply} params={self.sparse_splat.num_params():,}",
+                def _ss_disp(_v):
+                    if isinstance(_v, dict):
+                        return {self.modalities[_ix]: _vv for _ix, _vv in _v.items()}
+                    return _v
+                print(f"[SPARSE-SPLAT] modals={_ss_modals} kernel={_ss_disp(_ss_kernel)} "
+                      f"key_ch={_ss_disp(_ss_key_ch)} beta_init={_ss_disp(_ss_beta)} "
+                      f"learn={_ss_learn} apply={_ss_apply} "
+                      f"params={self.sparse_splat.num_params():,}",
                       flush=True)
 
         # [DRN-261229-01] DEPTH_TOKENS — 지정한 센서의 탭(얕은 블록) 토큰을 그 센서의 마지막

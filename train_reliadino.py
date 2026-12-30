@@ -1946,12 +1946,16 @@ def main(cfg, gpu, save_dir, logger):
                     _ss_stats = _ss.stats()
                     if isinstance(_ss_stats.get('beta'), dict) or 'beta' not in _ss_stats:
                         for _si, _sd in _ss_stats.items():
+                            # [DRN-261230-01] key_ch None 센서는 beta 가 None → 'none'.
+                            _bv = _sd.get('beta')
+                            _bs = 'none' if _bv is None else f"{_bv:.3f}"
+                            # LEARN false + 센서별 설정이면 beta 만 온다(창·점수 값 없음).
+                            _ex = (f" kernel_center={_sd['kernel_center']:.4f}"
+                                   f" kernel_min={_sd['kernel_min']:.4f}"
+                                   f" score_w_norm={_sd['score_w_norm']:.4e}"
+                                   if 'kernel_center' in _sd else '')
                             logger.info(
-                                f"[SPARSE-SPLAT] epoch={epoch+1} {_si}: "
-                                f"beta={_sd['beta']:.3f} "
-                                f"kernel_center={_sd['kernel_center']:.4f} "
-                                f"kernel_min={_sd['kernel_min']:.4f} "
-                                f"score_w_norm={_sd['score_w_norm']:.4e}")
+                                f"[SPARSE-SPLAT] epoch={epoch+1} {_si}: beta={_bs}{_ex}")
                     else:
                         logger.info(f"[SPARSE-SPLAT] epoch={epoch+1} "
                                     f"beta={_ss_stats['beta']:.3f}")
